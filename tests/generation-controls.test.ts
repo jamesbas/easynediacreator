@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getGenerationControls, validateGenerationControls } from "@/lib/wan-gp/generation-controls";
 import { getImageFallbackResolutions, QWEN_IMAGE_1080P_CHOICES } from "@/lib/wan-gp/image-presets";
-import { getVideoFallbackResolutions, LTX2_1080P_CHOICES } from "@/lib/wan-gp/video-presets";
+import { getVideoFallbackResolutions, LTX2_1080P_CHOICES, MINIMAX_H3_CHOICES } from "@/lib/wan-gp/video-presets";
 
 describe("WanGP generation controls", () => {
   const schema = {
@@ -59,6 +59,16 @@ describe("WanGP generation controls", () => {
     const controls = getGenerationControls({}, { resolution: "1280x704" }, { workflow: "video", fallbackResolutions: fallback, fallbackResolution: "1280x704" });
     expect(controls.resolutions).toEqual([{ label: "1280x704 (current default)", value: "1280x704" }, ...LTX2_1080P_CHOICES]);
     expect(controls.defaultResolution).toBe("1280x704");
+  });
+
+  it("uses every WanGP resolution aligned for MiniMax H3 without changing its default", () => {
+    const fallback = getVideoFallbackResolutions("minimax_h3_fl2va_pruned_pdd", "832x480");
+    const controls = getGenerationControls({}, { resolution: "832x480" }, { workflow: "video", fallbackResolutions: fallback, fallbackResolution: "832x480" });
+    expect(controls.resolutions).toEqual(MINIMAX_H3_CHOICES);
+    expect(controls.resolutions).toHaveLength(35);
+    expect(controls.resolutions).toContainEqual({ label: "1920x1088 (16:9)", value: "1920x1088" });
+    expect(controls.resolutions).toContainEqual({ label: "480x832 (9:16)", value: "480x832" });
+    expect(controls.defaultResolution).toBe("832x480");
   });
 
   it("rejects values outside the selected model contract", () => {
