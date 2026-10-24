@@ -7,6 +7,7 @@ import { buildVideoSettings } from "@/lib/wan-gp/adapters/video";
 import { getGenerationControls, validateGenerationControls } from "@/lib/wan-gp/generation-controls";
 import { summarizeGenerationSettings } from "@/lib/wan-gp/generation-summary";
 import { getVideoFallbackResolutions } from "@/lib/wan-gp/video-presets";
+import { requiresVideoStartFrame } from "@/lib/wan-gp/video-inputs";
 import { assertReferenceImagesAllowed } from "@/lib/wan-gp/reference-images";
 import { enqueueJob } from "./job-runner";
 import { applyLoraAccelerationPreset, resolveLoraPreset, validateModelLoras } from "./lora-service";
@@ -27,7 +28,7 @@ export async function createVideo(request: VideoCreateRequest) {
   const endPath = imagePath(request.endUploadId, request.endAssetId);
   if ((request.endUploadId || request.endAssetId) && !endPath) throw new Error("End image could not be found.");
   if (startPath && !model.capabilities.includes("start-frame")) throw new Error("Start images are not supported by the selected video model.");
-  if (!startPath && !model.capabilities.includes("text-to-video")) throw new Error("The selected video model requires a start image.");
+  if (!startPath && requiresVideoStartFrame(model)) throw new Error("The selected video model requires a start image.");
   if (endPath && !model.capabilities.includes("end-frame")) throw new Error("End images are not supported by the selected video model.");
   const referencePaths = await resolveReferenceImagePaths(request);
   assertReferenceImagesAllowed(model, referencePaths.length);

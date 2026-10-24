@@ -15,6 +15,7 @@ Powered by WanGP by DeepBeepMeep.
 - Apply the exclusive Qwen Sharpen and Unblur preset using `Qwen-Image-Edit-Unblur-Upscale_20.safetensors` at strength 1.
 - Batch Face Swap or Sharpen and Unblur across up to 10 uploaded source images, creating one job per source with shared preset settings.
 - Generate videos with any locally available WanGP video model, using text and optional start/end images according to each model's capabilities.
+- Generate MiniMax H3 REF2VA videos using only reference images: start and end frames are optional and can be removed before submission.
 - Choose video duration within the selected model's discovered constraints; the app converts seconds to WanGP's required aligned frame count.
 - Adjust start-image/source strength when the selected model exposes it and use the model's discovered inference-step default.
 - Select multiple model-aligned LoRAs with individual strengths.
