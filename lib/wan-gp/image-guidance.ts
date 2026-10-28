@@ -18,6 +18,7 @@ export function qwenImageGuidanceScale(request: ImageCreateRequest, defaults: Re
  * `guidance_max_phases: 0` for it, so any CFG above zero is discarded.
  */
 export function lockedGuidanceScale(modelKey: string, ...values: unknown[]) {
+  if (modelKey === "fibo2-edit") return values.some((value) => typeof value === "string" && /turbo/i.test(value)) ? 1 : undefined;
   if (modelKey === "krea-2" || modelKey === "krea-2-edit") return hasKrea2DistilledMarker(...values) ? 0 : undefined;
   if (modelKey === "qwen-image" || modelKey === "qwen-image-edit") return hasGuidanceOneMarker(...values) ? 1 : undefined;
   return undefined;

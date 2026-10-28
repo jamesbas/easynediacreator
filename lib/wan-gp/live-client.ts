@@ -1,10 +1,13 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { Agent, fetch as undiciFetch } from "undici";
 import { z } from "zod";
 import { config } from "@/lib/config";
+import { logger } from "@/lib/telemetry";
 import type { WanGpClient, WanGpJobSnapshot } from "./client";
-import { asyncGenerationAllowed, checkpointBasename, checkpointEntries, isCheckpointFile, isTerminalGenerationResult, loadCheckpointIndex, normalizeV2Metadata, normalizeV2ModelRecord, parseV2TerminalResult, type CheckpointIndex } from "./api-v2";
-import { availabilitySchema, mergeWanGpModelDefinition, modelListSchema, parseLoraCatalog, parseLoraCatalogResponse, parseWanGpJobSnapshot, parseWanGpStructuredContent, parseWanGpTextContent, record } from "./schemas";
+import { asyncGenerationAllowed, checkpointBasename, checkpointEntries, isCheckpointFile, isCompactV2ModelRecord, isTerminalGenerationResult, loadCheckpointIndex, normalizeV2Metadata, normalizeV2ModelRecord, parseV2TerminalResult, resolveV2OutputPath, waitSchemaAllowsAsync, type CheckpointIndex } from "./api-v2";
+import { availabilitySchema, mergeWanGpModelDefinition, modelListSchema, modelSummarySchema, parseLoraCatalog, parseLoraCatalogResponse, parseWanGpJobSnapshot, parseWanGpStructuredContent, parseWanGpTextContent, record } from "./schemas";
 import { listLocalLoras } from "./local-lora-catalog";
 
 const MODEL_PAGE_SIZE = 10;
@@ -19,6 +22,16 @@ const allowedTools = new Set([
   "wangp_models", "wangp_session",
 ]);
 
+// WanGP answers MCP in plain JSON mode, so a blocking `wangp_generate` sends no
+// response headers until the render ends. Node's default 300 s headers/body
+// timeouts would drop longer renders with "fetch failed"; the MCP request
+// timeout (WANGP_GENERATION_TIMEOUT_MS) is the limit that should apply instead.
+let mcpDispatcher: Agent | undefined;
+const mcpFetch: FetchLike = (url, init) => {
+  mcpDispatcher ??= new Agent({ headersTimeout: config.WANGP_GENERATION_TIMEOUT_MS, bodyTimeout: config.WANGP_GENERATION_TIMEOUT_MS });
+  return undiciFetch(url, { ...(init as Parameters<typeof undiciFetch>[1]), dispatcher: mcpDispatcher }) as unknown as Promise<Response>;
+};
+
 const toolResultSchema = z.object({
   isError: z.boolean().optional(),
   structuredContent: z.unknown().optional(),
@@ -30,8 +43,10 @@ export class LiveWanGpClient implements WanGpClient {
   private connecting?: Promise<Client>;
   private toolNames?: Set<string>;
   private toolInputProperties?: Map<string, Set<string>>;
-  private definitions = new Map<string, Record<string, unknown>>();
-  private availability = new Map<string, "available" | "missing">();
+  private toolInputSchemas?: Map<string, unknown>;
+  private definitions = new Map<string, Promise<Record<string, unknown>>>();
+  private capabilities = new Map<string, Promise<Record<string, unknown>>>();
+  private availability = new Map<string, "available" | "partial" | "missing">();
   private checkpoints?: Promise<CheckpointIndex | undefined>;
   private asyncGeneration?: Promise<boolean>;
   private terminalJobs = new Map<string, WanGpJobSnapshot>();
@@ -44,6 +59,7 @@ export class LiveWanGpClient implements WanGpClient {
     return { connected: true, version: server?.version };
   }
   async listModels(output?: "image" | "video") {
+    for (const [modelType, status] of this.availability) if (status === "partial") this.availability.delete(modelType);
     if (await this.usesApiV2()) return this.v2ListModels(output);
     const baseArguments = { ...(output ? { main_output: output } : {}), include_availability: true };
     const paginated = await this.toolSupportsArguments("wangp_list_models", ["limit", "offset"]);
@@ -51,10 +67,7 @@ export class LiveWanGpClient implements WanGpClient {
     return output ? models.map((model) => ({ ...model, output })) : models;
   }
   async getModelMetadata(modelType: string) {
-    if (await this.usesApiV2()) {
-      const capabilities = record(await this.callModelAction(modelType, "capabilities"));
-      return normalizeV2Metadata(capabilities.metadata ?? capabilities);
-    }
+    if (await this.usesApiV2()) return this.v2Capabilities(modelType);
     return record(await this.call("wangp_get_model_metadata", { model_type: modelType }));
   }
   async getModelAvailability(modelType: string) {
@@ -103,24 +116,32 @@ export class LiveWanGpClient implements WanGpClient {
       const result = record(await this.call("wangp_generate", { source, wait: false }));
       return { jobId: z.string().min(1).parse(result.job_id ?? result.jobId ?? result.id) };
     }
-    if (await this.v2AsyncGeneration()) {
-      const result = record(await this.call("wangp_generate", { action: "generate", arguments: { source, wait: false } }));
+    // Current v2 takes one flat top-level `settings` object; the first v2 release wrapped it as `action`/`arguments.source`.
+    const flatSettings = await this.toolSupportsArguments("wangp_generate", ["settings"]);
+    const generateArguments = (options: Record<string, unknown>) => flatSettings
+      ? { settings: source, ...options }
+      : { action: "generate", arguments: { source, ...options } };
+    if (await this.v2AsyncGeneration(flatSettings)) {
+      const result = record(await this.call("wangp_generate", generateArguments({ wait: false })));
       return { jobId: z.string().min(1).parse(result.job_id ?? result.jobId ?? result.id) };
     }
     // Without `--mcp-async` the call blocks for the whole render and returns the terminal result.
     const fallbackId = crypto.randomUUID();
-    const result = await this.call("wangp_generate", { action: "generate", arguments: { source, wait: true, event_limit: 0 } }, config.WANGP_GENERATION_TIMEOUT_MS);
+    const result = await this.call("wangp_generate", generateArguments({ wait: true, event_limit: 0 }), config.WANGP_GENERATION_TIMEOUT_MS);
     const resultRecord = result && typeof result === "object" && !Array.isArray(result) ? result as Record<string, unknown> : {};
     const jobId = typeof resultRecord.job_id === "string" ? resultRecord.job_id : undefined;
     if (jobId && !isTerminalGenerationResult(result)) return { jobId };
-    const snapshot = parseV2TerminalResult(result, fallbackId);
+    const snapshot = parseV2TerminalResult(await this.resolveV2Outputs(result), fallbackId);
     this.terminalJobs.set(snapshot.id, snapshot);
     return { jobId: snapshot.id };
   }
   async getJob(jobId: string) {
     const terminal = this.terminalJobs.get(jobId);
     if (terminal) return terminal;
-    if (await this.usesApiV2()) return parseWanGpJobSnapshot(await this.call("wangp_session", { action: "get_job", arguments: { job_id: jobId } }));
+    if (await this.usesApiV2()) {
+      const result = await this.call("wangp_session", { action: "get_job", arguments: { job_id: jobId } });
+      return parseWanGpJobSnapshot(await this.resolveV2Outputs(result));
+    }
     return parseWanGpJobSnapshot(await this.call("wangp_get_job", { job_id: jobId }));
   }
   async cancelJob(jobId: string) {
@@ -129,12 +150,28 @@ export class LiveWanGpClient implements WanGpClient {
     await this.call("wangp_cancel_job", { job_id: jobId });
   }
 
+  private async resolveV2Outputs(value: unknown) {
+    const snapshot = record(value);
+    const result = record(snapshot.result ?? snapshot);
+    const files = Array.isArray(result.generated_files) ? result.generated_files : [];
+    const gallery = Array.isArray(result.gallery_items) ? result.gallery_items : [];
+    const paths = files.length ? z.array(z.string()).parse(files) : await Promise.all(gallery.map(async (item) => {
+      const media = record(item);
+      if (typeof media.path === "string" && media.path) return media.path;
+      const mediaId = z.string().min(1).parse(media.media_id);
+      const download = record(await this.call("wangp_session", { action: "create_file_download", arguments: { source: mediaId } }));
+      return z.string().min(1).parse(download.path);
+    }));
+    const resolved = { ...result, generated_files: paths.map((outputPath) => resolveV2OutputPath(outputPath, config.WANGP_OUTPUT_ROOT)) };
+    return snapshot.result === undefined || snapshot.result === null ? { ...snapshot, ...resolved } : { ...snapshot, result: resolved };
+  }
+
   private async connect() {
     if (this.client) return this.client;
     if (!this.connecting) {
       this.connecting = (async () => {
         const client = new Client({ name: "easy-media-generator", version: "0.1.0" });
-        await client.connect(new StreamableHTTPClientTransport(new URL(this.endpoint)));
+        await client.connect(new StreamableHTTPClientTransport(new URL(this.endpoint), { fetch: mcpFetch }));
         this.client = client;
         return client;
       })().finally(() => { this.connecting = undefined; });
@@ -198,8 +235,48 @@ export class LiveWanGpClient implements WanGpClient {
     }
     const modelTypes = [...unique.keys()];
     await this.primeAvailability(modelTypes);
-    const models = modelListSchema.parse(modelTypes.map((modelType) => ({ ...unique.get(modelType), availability: this.availability.get(modelType) ?? "available" })));
+    const enriched = await this.enrichV2Models(modelTypes.map((modelType) => unique.get(modelType) as Record<string, unknown>));
+    // One model with an incomplete declaration must not hide every other model.
+    const models = enriched.flatMap((model) => {
+      const parsed = modelSummarySchema.safeParse({ ...model, ...(output ? { main_output: output } : {}), availability: this.availability.get(String(model.model_type)) ?? "available" });
+      if (!parsed.success) logger.warn({ event: "wangp.model_skipped", modelType: model.model_type, error: parsed.error }, "WanGP model has incomplete metadata");
+      return parsed.success ? [parsed.data] : [];
+    });
     return output ? models.map((model) => ({ ...model, output })) : models;
+  }
+
+  /** Compact search rows are completed from each model's `capabilities` metadata. */
+  private async enrichV2Models(models: Record<string, unknown>[]) {
+    const enriched = new Array<Record<string, unknown>>(models.length);
+    let index = 0;
+    const worker = async () => {
+      while (index < models.length) {
+        const current = index++;
+        const model = models[current];
+        if (!isCompactV2ModelRecord(model)) { enriched[current] = model; continue; }
+        try {
+          enriched[current] = { ...await this.v2Capabilities(String(model.model_type)), ...model };
+        } catch (error) {
+          logger.warn({ event: "wangp.model_metadata_failed", modelType: model.model_type, err: error }, "WanGP model metadata could not be loaded");
+          enriched[current] = model;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(AVAILABILITY_CONCURRENCY, models.length) }, worker));
+    return enriched;
+  }
+
+  private v2Capabilities(modelType: string) {
+    let pending = this.capabilities.get(modelType);
+    if (!pending) {
+      pending = this.callModelAction(modelType, "capabilities").then((value) => {
+        const capabilities = record(value);
+        return normalizeV2Metadata(capabilities.metadata ?? capabilities);
+      });
+      pending.catch(() => this.capabilities.delete(modelType));
+      this.capabilities.set(modelType, pending);
+    }
+    return pending;
   }
 
   private async v2ListLoras(modelType: string) {
@@ -210,12 +287,25 @@ export class LiveWanGpClient implements WanGpClient {
     return { supported: true, loras: parseLoraCatalog(loras) };
   }
 
-  private async v2Definition(modelType: string) {
-    const cached = this.definitions.get(modelType);
-    if (cached) return cached;
-    const definition = record(await this.callModelAction(modelType, "definition"));
-    this.definitions.set(modelType, definition);
-    return definition;
+  private v2Definition(modelType: string) {
+    let pending = this.definitions.get(modelType);
+    if (!pending) {
+      pending = (async () => {
+        const definition = record(await this.callModelAction(modelType, "definition"));
+        const hidden = Array.isArray(definition.other_declarations) ? definition.other_declarations : [];
+        const properties = await Promise.all(["URLs", "metadata"]
+          .filter((key) => definition[key] === undefined && hidden.includes(key))
+          .map(async (property) => {
+            const result = record(await this.callModelAction(modelType, "definition", { property }));
+            if (!(property in result)) throw new Error(`WanGP omitted the requested model declaration: ${property}`);
+            return result;
+          }));
+        return Object.assign({}, definition, ...properties);
+      })();
+      pending.catch(() => this.definitions.delete(modelType));
+      this.definitions.set(modelType, pending);
+    }
+    return pending;
   }
 
   private checkpointIndex() {
@@ -230,7 +320,12 @@ export class LiveWanGpClient implements WanGpClient {
     const worker = async () => {
       while (index < pending.length) {
         const modelType = pending[index++];
-        await this.v2Availability(modelType);
+        try {
+          await this.v2Availability(modelType);
+        } catch (error) {
+          this.availability.set(modelType, "partial");
+          logger.warn({ event: "wangp.availability_failed", modelType, err: error }, "WanGP model availability could not be determined");
+        }
       }
     };
     await Promise.all(Array.from({ length: Math.min(AVAILABILITY_CONCURRENCY, pending.length) }, worker));
@@ -239,7 +334,10 @@ export class LiveWanGpClient implements WanGpClient {
   /** MCP API v2 dropped availability, so installed weights are matched against WanGP's `ckpts` folder. */
   private async v2Availability(modelType: string) {
     const cached = this.availability.get(modelType);
-    if (cached) return { status: cached, ...(cached === "missing" ? { reason: "WanGP has not downloaded this model." } : {}) };
+    if (cached) return {
+      status: cached,
+      ...(cached === "missing" ? { reason: "WanGP has not downloaded this model." } : cached === "partial" ? { reason: "WanGP checkpoint declarations could not be loaded. Refresh models to retry." } : {}),
+    };
     const index = await this.checkpointIndex();
     if (!index) return { status: "available" as const };
     const installed = await this.hasCheckpoint(modelType, index, new Set());
@@ -251,8 +349,7 @@ export class LiveWanGpClient implements WanGpClient {
   private async hasCheckpoint(modelType: string, index: CheckpointIndex, seen: Set<string>): Promise<boolean> {
     if (seen.has(modelType) || seen.size > 8) return false;
     seen.add(modelType);
-    let definition: Record<string, unknown>;
-    try { definition = await this.v2Definition(modelType); } catch { return false; }
+    const definition = await this.v2Definition(modelType);
     for (const entry of checkpointEntries(definition)) {
       if (isCheckpointFile(entry)) { if (index.has(checkpointBasename(entry))) return true; }
       else if (await this.hasCheckpoint(entry, index, seen)) return true;
@@ -260,10 +357,12 @@ export class LiveWanGpClient implements WanGpClient {
     return false;
   }
 
-  private async v2AsyncGeneration() {
-    this.asyncGeneration ??= this.call("wangp_generate", { action: "generate", arguments: null })
-      .then(asyncGenerationAllowed)
-      .catch(() => false);
+  private async v2AsyncGeneration(flatSettings: boolean) {
+    this.asyncGeneration ??= flatSettings
+      ? Promise.resolve(waitSchemaAllowsAsync(this.toolInputSchemas?.get("wangp_generate")))
+      : this.call("wangp_generate", { action: "generate", arguments: null })
+        .then(asyncGenerationAllowed)
+        .catch(() => false);
     return this.asyncGeneration;
   }
 
@@ -283,6 +382,7 @@ export class LiveWanGpClient implements WanGpClient {
     const tools = (await (await this.connect()).listTools()).tools;
     this.toolNames = new Set(tools.map((tool) => tool.name));
     this.toolInputProperties = new Map(tools.map((tool) => [tool.name, new Set(Object.keys(tool.inputSchema.properties ?? {}))]));
+    this.toolInputSchemas = new Map(tools.map((tool) => [tool.name, tool.inputSchema]));
   }
 
   private async toolSupportsArguments(toolName: string, argumentsToCheck: string[]) {

@@ -65,7 +65,7 @@ Supplying `arguments` without an `action` is rejected. `wangp_model` additionall
 | `wangp_get_default_settings` | `wangp_model` action `defaults` |
 | `wangp_model_settings` | `wangp_model` action `saved_settings` |
 | `wangp_list_loras` | `wangp_model` action `loras` |
-| `wangp_generate` | `wangp_generate` action `generate` |
+| `wangp_generate` | `wangp_generate(settings=...)` (originally action `generate`; see October 2026 update) |
 | `wangp_get_job` | `wangp_session` action `get_job` |
 | `wangp_cancel_job` | `wangp_session` action `cancel_job` |
 | `wangp_get_model_availability` | **No replacement** |
@@ -172,6 +172,68 @@ python wgp.py --mcp --mcp-async
 ```
 
 Easy Media Generator does not require either flag. It detects the served contract and adapts, using async submission when the server allows it and synchronous generation when it does not.
+
+## October 2026 update: compact search and flat generation settings
+
+Verified on October 6, 2026 against the same reported server version `1.30.0`. A later WanGP build changed two v2 contracts without changing the version string, which broke model discovery ("Model discovery failed" with `family` and `output` reported as undefined).
+
+### Search rows are compact
+
+`wangp_models` action `search` now returns only identity fields:
+
+```json
+{ "model_type": "flux2_klein_9b", "name": "Flux 2 Klein 9B", "accelerated": "native" }
+```
+
+`family`, `main_output`, `inputs`, `finetune`, `capabilities`, and `media_inputs` are only in `wangp_model` action `capabilities` (under `metadata`). `main_output` filtering still works. A bare `wangp_models(query=...)` shortcut was also added for name search.
+
+Easy Media Generator now completes each compact row from that model's `capabilities` (cached per model and reused by later metadata reads), and skips a single model whose declaration cannot be parsed instead of failing all discovery.
+
+### Generation takes a flat `settings` object
+
+`wangp_generate` no longer uses progressive discovery. Its input schema is:
+
+```json
+{ "settings": { "model_type": "...", "prompt": "...", "...": "..." }, "wait": true, "timeout_s": null, "event_limit": 0 }
+```
+
+`settings` may also be a list for a batch. Unknown top-level parameters are rejected, so the former `{ "action": "generate", "arguments": { "source": ... } }` call fails with "settings is required", and `arguments: null` no longer returns a contract. Whether `wait=false` is allowed is now read from the tool's own `inputSchema` (`wait.const === true` without `--mcp-async`).
+
+Easy Media Generator detects the `settings` property on the advertised tool and uses the flat form, falling back to the earlier `action`/`arguments.source` form for older v2 servers. At that inspection, `wangp_session` `get_job`/`cancel_job` and `wangp_model` `definition`/`defaults`/`loras` were unchanged.
+
+## October 22, 2026 update: MCP v2.1 compact declarations and jobs
+
+The updated [API documentation](https://github.com/deepbeepmeep/WanGP/blob/main/docs/API.md) makes v2.1 the default. The running server still identifies itself as `1.30.0`, so compatibility is determined from schemas and response fields, not that version string. Read-only inspection found twelve tools, including `mcp_resource`, `wangp_validate`, `wangp_templates`, and `wangp_workspace`.
+
+### Installed models disappeared because declarations are now hidden
+
+An unqualified `wangp_model` action `definition` now returns an agent-oriented projection. Checkpoint `URLs` and full `metadata` are omitted and named in `other_declarations`. This broke the app's local checkpoint matching: every installed model looked missing, and video models were filtered out before workflow discovery.
+
+Request each advertised hidden declaration explicitly:
+
+```json
+{ "model_type": "flux2_klein_9b", "action": "definition", "arguments": { "property": "URLs" } }
+```
+
+The response is `{ "URLs": [...] }`; an inherited model can instead return `{ "URLs": "krea2_turbo" }`. The corresponding `property: "metadata"` response includes full media flags and `setting_values`. `detail: "full"` changes help text only; it does **not** restore these hidden declarations.
+
+The app now supplements and shares each model definition with these properties only when advertised, preserving older full definitions. A failed declaration read is reported as indeterminate (`partial`) instead of falsely claiming the checkpoint is missing, without hiding other models. Retrying discovery retries these failed definitions.
+
+### Progress no longer requires events
+
+Current `get_job` defaults to `event_limit=0` and reports the latest top-level `progress`. The app reads that object, derives phase progress from `current_step`/`total_steps` when known, and still accepts legacy progress events. A receipt marked `unknown_after_restart` becomes an explicit failed/uncertain outcome rather than polling forever or automatically resubmitting.
+
+### Completed jobs may omit generated filenames
+
+Completed snapshots carry `status: "done"`, `"error"`, or `"interrupted"` and can omit `generated_files` when `result.gallery_items` identifies every output. The app now accepts Gallery paths directly, resolves media-ID-only entries through `wangp_session` action `create_file_download`, and maps authorized `@outputs` paths to the configured local `WANGP_OUTPUT_ROOT`. Resolution failures propagate instead of producing a successful empty gallery. Existing generated-file results remain supported, and explicit failed results are not treated as successful merely because partial files exist.
+
+The output root must still match the connected workspace and be accessible locally. The app does not silently download or remount remote media.
+
+### Web UI server behavior
+
+MCP is disabled by default in the web UI after upgrading. Enable **Configuration > Agents > Enable MCP with Web UI** and restart, or launch with `--mcp-webui`. This shares the UI's loaded models and queue, and always permits async jobs. Standalone `--mcp` keeps a separate queue/gallery and can still require synchronous calls. The app honors the advertised `wait` schema in either case.
+
+Validation uses mocked regressions for property retrieval, inherited checkpoints, compact outputs, progress, cancellation/interruption, and uncertain receipts, plus an opt-in live discovery/capability check. Live inspection never submits generation or modifies the queue.
 
 ---
 

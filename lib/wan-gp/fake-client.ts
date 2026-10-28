@@ -14,6 +14,8 @@ const fakeModels: WanGpModelSummary[] = [
   { modelType: "krea2_turbo_fixture", name: "Krea 2 Turbo", family: "krea2", output: "image", inputs: ["text"] },
   { modelType: "krea2_raw_edit_fixture", name: "Krea 2 RAW Identity Edit v1.2", family: "krea2", output: "image", inputs: ["text", "image"] },
   { modelType: "krea2_turbo_edit_fixture", name: "Krea 2 Turbo Identity Edit v1.2", family: "krea2", output: "image", inputs: ["text", "image"] },
+  { modelType: "fibo2_dev_fixture", name: "Fibo 2.0 Dev", family: "fibo2", output: "image", inputs: ["text", "image"] },
+  { modelType: "fibo2_edit_turbo_fixture", name: "Fibo 2.0 Edit Turbo", family: "fibo2", output: "image", inputs: ["text", "image"] },
   { modelType: "ltx2_fixture", name: "LTX-2 Distilled", family: "ltx2", output: "video", inputs: ["text", "image"], finetune: false },
   { modelType: "minimax_video_fixture", name: "MiniMax Video", family: "minimax", output: "video", inputs: ["text"], finetune: false },
 ];
@@ -28,7 +30,7 @@ export class FakeWanGpClient implements WanGpClient {
     const model = this.requireModel(modelType);
     // WanGP's own vocabulary, underscored, so the fixtures exercise the same
     // normalization the live server's names go through.
-    const capabilities = model.output !== "video" ? ["text_to_image"] : model.family === "ltx2" ? ["text_to_video", "image_to_video"] : ["text_to_video"];
+    const capabilities = model.family === "fibo2" && /turbo/i.test(modelType) ? ["image_to_image", "reference_images"] : model.output !== "video" ? ["text_to_image"] : model.family === "ltx2" ? ["text_to_video", "image_to_video"] : ["text_to_video"];
     // Start and end frames are read off `media_inputs`, never off `capabilities`.
     const mediaInputs = model.family === "ltx2"
       ? { media_inputs: { image: { start: true, end: true } } }
@@ -42,6 +44,7 @@ export class FakeWanGpClient implements WanGpClient {
   async getModelAvailability(modelType: string) { this.requireModel(modelType); return { status: "available" as const }; }
   async getDefaultSettings(modelType: string) {
     const model = this.requireModel(modelType);
+    if (model.family === "fibo2") return { prompt: "", negative_prompt: "", image_mode: 1, resolution: "1024x1024", batch_size: 1, num_inference_steps: /turbo/i.test(modelType) ? 4 : 50, guidance_scale: /turbo/i.test(modelType) ? 1 : 5, prompt_enhancer: "", video_prompt_type: "", multi_prompts_gen_type: "FG", image_refs: [], image_guide: null, image_mask: null, image_prompt_type: "", remove_background_images_ref: 0, denoising_strength: 1, masking_strength: 1, seed: -1 };
     if (model.output === "video") return { prompt: "", ...(model.family === "ltx2" ? { negative_prompt: "", input_video_strength: 0.85 } : {}), resolution: "1280x720", duration_seconds: 15, force_fps: 24, num_inference_steps: 8, guidance_scale: 3, sample_solver: "distilled_8_steps", scheduler_type: "normal" };
     // Krea 2 Turbo is step-distilled and refuses guidance, mirroring WanGP's own defaults.
     const distilled = model.family === "krea2" && /turbo/i.test(model.name);
@@ -69,7 +72,7 @@ export class FakeWanGpClient implements WanGpClient {
   }
   async listLoras(modelType: string) {
     const model = this.requireModel(modelType);
-    const loras = model.family === "ltx2" ? ["cinematic-motion.safetensors", "handheld-camera.sft"] : model.family === "minimax" ? [] : model.family === "flux" ? ["graphic-novel.safetensors", "soft-light.safetensors"] : model.family === "krea2" ? ["krea2-film-grain.safetensors", "krea2-portrait.safetensors"] : ["editorial-style.safetensors", "product-photo.sft", "Qwen-Lightning-4steps.safetensors", "bfs_head_v5_2511_merged_version_rank_16_fp16.safetensors", "Qwen-Image-Edit-Unblur-Upscale_20.safetensors"];
+    const loras = model.family === "ltx2" ? ["cinematic-motion.safetensors", "handheld-camera.sft"] : model.family === "minimax" || model.family === "fibo2" ? [] : model.family === "flux" ? ["graphic-novel.safetensors", "soft-light.safetensors"] : model.family === "krea2" ? ["krea2-film-grain.safetensors", "krea2-portrait.safetensors"] : ["editorial-style.safetensors", "product-photo.sft", "Qwen-Lightning-4steps.safetensors", "bfs_head_v5_2511_merged_version_rank_16_fp16.safetensors", "Qwen-Image-Edit-Unblur-Upscale_20.safetensors"];
     const accelerationPresets = modelType === "qwen_image_fixture" ? [{ id: "fixture-qwen-lightning", label: "Lightning Qwen - 4 Steps", modelTypes: [modelType], workflowTypes: ["image-create" as const], loras: [{ filename: "Qwen-Lightning-4steps.safetensors", multiplier: 1, required: true, role: "single" as const }], settings: { numInferenceSteps: 4, guidanceScale: 1, sampleSolver: "lightning" }, source: "mcp" as const, confidence: "authoritative" as const, evidence: [{ source: "mcp" as const, detail: "Fixture accelerator preset" }] }] : [];
     return { supported: true, loras, accelerationPresets };
   }

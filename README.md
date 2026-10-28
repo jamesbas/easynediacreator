@@ -80,11 +80,17 @@ When `WANGP_PROFILES_ROOT` and `WANGP_LORA_METADATA_ROOT` are omitted, the app d
 
 Restart the app, open Settings, and select **Refresh models**. Unmatched or unavailable allow-listed image models remain disabled. Every video model that WanGP reports as locally available is exposed as a separate Create Video option. WanGP field names are isolated under `lib/wan-gp/adapters`; verify those mappings against the installed WanGP schema.
 
+The client supports MCP API v1, v2, and the current v2.1 contract. For v2/v2.1, installed checkpoints are checked under `WANGP_CKPTS_ROOT`, which defaults to the `ckpts` sibling of `WANGP_LORA_ROOT`. Set this explicitly if your checkpoints live elsewhere. Compact model definitions are supplemented with their advertised `URLs` and `metadata` properties so installed-model detection and generation controls keep working.
+
+To share the browser UI's models and queue, start WanGP with `--mcp-webui`, or enable **Configuration > Agents > Enable MCP with Web UI** and restart. MCP is off by default after upgrading. A standalone `--mcp` process has its own queue and gallery. The client uses asynchronous generation when advertised; otherwise it waits for generation with `WANGP_GENERATION_TIMEOUT_MS` (one hour by default).
+
+Current completed jobs can return Gallery records instead of `generated_files`. The client resolves their authorized paths, including `@outputs`, against `WANGP_OUTPUT_ROOT`. That directory must correspond to the connected agent's output workspace and be accessible to Easy Media Generator; an HTTP MCP connection alone does not mount remote output files. No paths outside the approved output root can be registered.
+
 Each compatible WanGP checkpoint is exposed independently, so versions such as Qwen Image 2.1 and Qwen Image 2511 Edit can remain available at the same time. In **Settings > Dropdown models**, select exactly which checkpoints appear in **Create Image**, **Edit Image**, and **Create Video**. All newly discovered available checkpoints are shown by default until a workflow-specific selection is saved.
 
 ### Schema-driven generation controls
 
-Create Image, Edit Image, and Create Video derive supported resolutions, step and guidance bounds, solver choices, scheduler choices, FPS, and duration constraints from `wangp_get_model_schema` and `wangp_get_default_settings`. On current WanGP servers, the app also reads a compact projection from `wangp_get_model` because detailed parameter declarations moved out of the compact schema response.
+Create Image, Edit Image, and Create Video derive supported resolutions, step and guidance bounds, solver choices, scheduler choices, FPS, and duration constraints from the model's schema and defaults. MCP v2/v2.1 uses `wangp_model` actions `capabilities`, `definition`, and `defaults`, including explicitly requested hidden metadata. MCP v1 uses `wangp_get_model_schema`, `wangp_get_default_settings`, and the optional `wangp_get_model` definition.
 
 - Resolution, steps, guidance, and duration are displayed in the main generation settings rail.
 - FPS, solver, scheduler, and seed are displayed under **Advanced**.
@@ -97,7 +103,7 @@ Older or partially serializable WanGP schemas fall back to the app's existing co
 
 ### LoRA discovery
 
-Easy Media Generator supports multiple model-aligned LoRAs with individual strengths. If WanGP exposes `wangp_list_lora_presets(model_type)`, `wangp_list_loras(model_type)`, or `wangp_get_loras(model_type)`, the app uses the available native tool. Otherwise it reads model-aligned filenames from `WANGP_LORA_ROOT` without changing WanGP source code. The fallback supports this app's Qwen Image, Flux.2 Klein, and LTX-2 families using WanGP's default LoRA subdirectories.
+Easy Media Generator supports multiple model-aligned LoRAs with individual strengths. MCP v2/v2.1 uses `wangp_model` action `loras` and reads every cursor page. On MCP v1, if WanGP exposes `wangp_list_lora_presets(model_type)`, `wangp_list_loras(model_type)`, or `wangp_get_loras(model_type)`, the app uses the available native tool. Otherwise it reads model-aligned filenames from `WANGP_LORA_ROOT` without changing WanGP source code. The fallback supports this app's Qwen Image, Flux.2 Klein, and LTX-2 families using WanGP's default LoRA subdirectories.
 
 Native WanGP catalogs may expose safe subfolder-relative LoRA identifiers. The local fallback exposes only immediate `.safetensors` and `.sft` filenames. Generation passes validated selections using WanGP's documented `activated_loras` and space-separated `loras_multipliers` settings. See [docs/wan-gp-lora-mcp.md](docs/wan-gp-lora-mcp.md) for behavior and custom-directory limitations.
 
@@ -128,6 +134,20 @@ See [lora-classifier.md](lora-classifier.md) for the investigation, confidence m
 - WanGP control/reference state inherited from its UI is cleared for text-to-image creation.
 - Image Edit offers a **Sharpen and Unblur** toggle for Qwen. It defaults the editable prompt to `unblur and upscale`, preserves the prior prompt for restoration when disabled, keeps the current step count, applies only `Qwen-Image-Edit-Unblur-Upscale_20.safetensors` at strength 1, and disallows Face Swap, acceleration presets, and all other LoRAs for that job.
 - Face Swap and Sharpen and Unblur accept up to 10 uploaded, dropped, or pasted source images. Each source is submitted as a separate job using the same selected preset, prompt, references, and inference settings. Standard image edits continue to accept one source image.
+
+### Fibo 2.0 generation and editing
+
+Refresh models in Settings after updating WanGP. **Fibo 2.0 Dev** appears in Create Image and Edit Image; **Fibo 2.0 Edit Turbo** appears only in Edit Image and requires a source. Each installed checkpoint remains independently selectable in Settings. Existing custom environment allow-lists must include `fibo2` in `ENABLED_IMAGE_CREATE_MODELS` and `fibo2-edit` in `ENABLED_IMAGE_EDIT_MODELS`.
+
+- WanGP defaults are retained: Dev uses 50 steps and CFG 5 (30-50 steps is a useful starting range); Edit Turbo uses 4 steps, fixed CFG 1, and ignores negative prompts. Start around `1024x1024` or a similar pixel count, on a 16-pixel grid. Establish composition before upscaling; hosted API 4MP guidance is not a local inference preset.
+- Both workflows accept up to four ordered input images; an edit source consumes the first slot, leaving three additional references. Refer to them as `<image_1>`, `<image_2>`, etc. The adapter uses WanGP's `I` mode to honor the selected output dimensions, disables background removal and inherited masks/control images, and disables WanGP's second enhancer. This UI exposes reference edits, not masked editing or outpainting.
+- **Enhance prompt** drafts model-specific VGL scene JSON through the configured LM Studio-compatible server. For reference edits it returns `structured_caption` plus a concise `edit_instruction`. It uses concrete visible details, semantic placement, materials, lighting, camera and style rather than quality-adjective stacks. Requested lettering goes verbatim in `text_render`, with placement and typography. This is a local drafting route, not a call to BRIA's Gemini-backed `bria-vgl` converter.
+- Fibo forms start with an empty negative prompt rather than the generic preset that excludes text, so requested lettering is not contradicted by default. Edit Turbo's negative prompt field is disabled.
+- Inspect and edit the resulting JSON for invented objects, changed composition and missing essential details before submitting. Valid scene JSON and plain text are both accepted; simple edits can stay short, e.g. `The jacket is dark green.` Avoid exhaustive preservation lists. Malformed JSON and oversized enhancer responses fail explicitly rather than being silently truncated.
+- Set a fixed seed under Advanced and change one attribute at a time; vary seeds once the scene is right. Reuse settings keeps the submitted prompt and explicit seed in the in-memory job request. Save the JSON and seed separately with the exact checkpoint, quantization, steps, CFG, dimensions and WanGP version for durable comparisons: job/request history does not survive an app restart, and a random seed is resolved by WanGP rather than recorded by this app. The same seed alone is not reproducibility across implementations.
+- Proofread lettering and check identity, fine details and backgrounds after edits. Preservation is not a pixel-perfect guarantee.
+
+References: [WanGP Fibo contract and defaults](https://github.com/deepbeepmeep/WanGP/tree/main/models/fibo2), [BRIA best practices](https://docs.bria.ai/image-generation-best-practices), [Fibo Dev model card](https://huggingface.co/briaai/Fibo-2.0-dev), [Diffusers Fibo 2.0](https://huggingface.co/docs/diffusers/main/en/api/pipelines/bria_fibo2), and [ComfyUI reference workflow](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_fibo2_edit_dev_pe.json).
 
 ### Job setting reuse
 

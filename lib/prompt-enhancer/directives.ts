@@ -15,6 +15,8 @@ import { ref2vaPictureRoles } from "./h3-prompt";
  */
 export function imagePromptDirective(family: PromptFamily) {
   switch (family) {
+    case "fibo":
+      return "This renders on Fibo 2.0 using Visual GenAI Language (VGL), a structured scene JSON caption. Describe visible subject details, semantic placement and relative size, materials, background, light direction, camera angle and style. Avoid quality-adjective stacks such as masterpiece, ultra-detailed and 8K. Preserve intended composition, all essential details, exact supplied lettering and explicit exclusions; do not invent objects or text. Give every requested visible string once in text_render with its exact text, placement and typography. Do not invent numeric coordinates or bounding boxes. For edits, describe the desired local result concisely; avoid long lists of everything to preserve, which can trigger unwanted re-rendering. Refer to ordered inputs as <image_1>, <image_2>, etc., with the source first when supplied.";
     case "flux":
       return "This renders on FLUX, which has no negative prompt: anything that must stay out of the frame has to be written into the prompt as the thing to render instead. Write \"crisp subject detail\" rather than \"no blur\", \"a sparse, uncluttered setting\" rather than \"no clutter\". State lighting explicitly and in full — source, direction, quality, contrast and colour temperature — because it moves the render further than any other instruction. Where a colour must be exact, give the name and its hex value.";
     case "qwen":

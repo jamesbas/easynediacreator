@@ -3,6 +3,7 @@ import { getModels } from "@/lib/runtime/model-cache";
 import { logger } from "@/lib/telemetry";
 import { exclusionDirective, imagePromptDirective, videoPromptDirective } from "./directives";
 import { familyOfModelType, type PromptFamily } from "./family";
+import { FIBO_CAPTION_DIRECTIVE, fiboCaptionShape, fiboEditShape } from "./fibo-prompt";
 import { appendAudioProse, isH3Prompt, ref2vaFallbackDeclarations, renderH3Prompt, renderRef2vaPrompt, stripH3Envelope, usesH3PromptFormat, usesRef2vaPromptFormat } from "./h3-prompt";
 import { resolveEnhancerImages, type EnhancerImage } from "./images";
 import { completeJson, isPromptEnhancerConfigured, type EnhancerFailure } from "./lm-studio";
@@ -179,6 +180,33 @@ export async function enhancePrompt(input: EnhancePromptRequest) {
   const family = familyOfModelType(modelType);
   const mode: EnhancerMode = input.workflowType !== "video-create" ? "plain" : usesRef2vaPromptFormat(family) ? "reference" : family === "minimax" ? "layered" : "plain";
   const images = await resolveEnhancerImages(input);
+
+  if (family === "fibo") {
+    const editing = input.hasSourceImage || input.referenceCount > 0;
+    const schema = editing ? fiboEditShape : fiboCaptionShape;
+    const result = await completeJson<z.infer<typeof fiboCaptionShape> | z.infer<typeof fiboEditShape>>({
+      system: [
+        "Rewrite the user's Fibo image prompt without adding subjects, objects, locations, lettering or changes they did not request. Preserve exact quoted strings and intended composition. Answer with JSON only, without markdown.",
+        imagePromptDirective(family),
+        FIBO_CAPTION_DIRECTIVE,
+        editing
+          ? 'Return exactly two top-level fields: structured_caption, containing the desired-result scene JSON, and edit_instruction, a concise nonempty instruction limited to the requested change. Do not re-caption the whole source image or add lengthy preservation lists.'
+          : "Describe the complete intended scene, using concrete visible details instead of vague quality adjectives.",
+        `There are ${input.referenceCount + (input.hasSourceImage ? 1 : 0)} ordered input images. ${input.hasSourceImage ? "<image_1> is the source being edited; further images are references." : "Any attached images are references in supplied order."} Do not invent additional image references.`,
+        images.length ? VISION_DIRECTIVE : "Image content is not available here; do not guess unseen details.",
+      ].join("\n\n"),
+      user: `Prompt to rewrite:\n${input.prompt}`,
+      schema,
+      schemaName: editing ? "fibo-edit-caption" : "fibo-scene-caption",
+      jsonSchema: z.toJSONSchema(schema),
+      images,
+    });
+    if (!result.ok) throw new PromptEnhancementError(result.reason, result.detail);
+    const prompt = JSON.stringify(result.value, null, 2);
+    if (prompt.length > MAX_ENHANCED_PROMPT_CHARS) throw new PromptEnhancementError("schema_mismatch", "The Fibo caption exceeds 4000 characters. Shorten the request and retry; JSON cannot be safely truncated.");
+    logger.info({ event: "prompt_enhancer.completed", workflowType: input.workflowType, modelType, family, model: result.model, images: images.length, chars: prompt.length }, "Prompt enhanced");
+    return { prompt, family, model: result.model };
+  }
 
   const result = await completeJson({
     system: buildSystemPrompt(input, family, mode, images),

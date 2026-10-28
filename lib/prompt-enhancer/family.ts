@@ -12,7 +12,7 @@
  * FL2VA pins a start and end frame positionally, Ref2VA takes every image as an
  * undifferentiated reference and learns what each one means from the prose.
  */
-export const PROMPT_FAMILIES = ["qwen", "flux", "krea", "ltx", "wan", "minimax", "minimax_ref2va", "unknown"] as const;
+export const PROMPT_FAMILIES = ["qwen", "flux", "krea", "fibo", "ltx", "wan", "minimax", "minimax_ref2va", "unknown"] as const;
 export type PromptFamily = (typeof PROMPT_FAMILIES)[number];
 
 /** Wan2GP names most of its Wan checkpoints after the task rather than the lineage. */
@@ -24,6 +24,7 @@ export function familyOfModelType(modelType: string | undefined): PromptFamily {
   if (value.includes("minimax")) return value.includes("ref2va") ? "minimax_ref2va" : "minimax";
   if (value.startsWith("ltx")) return "ltx";
   if (value.includes("krea")) return "krea";
+  if (value.includes("fibo")) return "fibo";
   if (value.includes("qwen")) return "qwen";
   if (value.includes("flux")) return "flux";
   if (WAN_PREFIXES.test(value)) return "wan";

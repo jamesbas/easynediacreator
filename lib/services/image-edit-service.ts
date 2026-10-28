@@ -6,6 +6,7 @@ import { getOutput } from "@/lib/runtime/output-registry";
 import { getUpload } from "@/lib/uploads/storage";
 import { SHARPEN_UNBLUR_LORA } from "@/lib/sharpen-unblur-preset";
 import { buildFluxKleinEditSettings } from "@/lib/wan-gp/adapters/flux-klein-edit";
+import { buildFibo2ImageSettings } from "@/lib/wan-gp/adapters/fibo2-image";
 import { buildKrea2ImageEditSettings } from "@/lib/wan-gp/adapters/krea2-image-edit";
 import { buildQwenImageEditSettings } from "@/lib/wan-gp/adapters/qwen-image-edit";
 import { getGenerationControls, validateGenerationControls } from "@/lib/wan-gp/generation-controls";
@@ -43,6 +44,8 @@ export async function editImage(request: ImageEditRequest) {
   const preset = resolveLoraPreset(request.loraPresetId, normalizedRequest.loras, model.loraCatalog, model.modelType, "image-edit");
   const settings = model.logicalKey === "qwen-image-edit"
     ? buildQwenImageEditSettings(normalizedRequest, model.defaults, model.schema, model.modelType, source, referencePaths)
+    : model.logicalKey === "fibo2-edit"
+      ? buildFibo2ImageSettings(normalizedRequest, model.defaults, model.schema, model.modelType, source, referencePaths)
     : model.logicalKey === "krea-2-edit"
       ? buildKrea2ImageEditSettings(normalizedRequest, model.defaults, model.schema, model.modelType, source, referencePaths)
       : buildFluxKleinEditSettings(normalizedRequest, model.defaults, model.schema, model.modelType, source);

@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isPathInsideRoot } from "@/lib/security/path-policy";
 import type { WanGpJobSnapshot } from "./client";
+import { parseWanGpJobSnapshot } from "./schemas";
 
 /** WanGP 1.30 serves MCP API v2: nine toolboxes with deferred action contracts. */
 export const V2_TOOLS = ["wangp_models", "wangp_model", "wangp_generate", "wangp_session"] as const;
@@ -77,27 +79,45 @@ export function parseV2TerminalResult(value: unknown, fallbackId: string): WanGp
   const source = isRecord(value) ? value : {};
   const result = isRecord(source.result) ? source.result : source;
   const outputPaths = toArray(result.generated_files ?? source.generated_files).filter((item): item is string => typeof item === "string");
-  const errors = toArray(result.errors).map((item) => (isRecord(item) && typeof item.message === "string" ? item.message : "")).filter(Boolean);
-  const cancelled = result.cancelled === true;
-  const success = result.success === true || (outputPaths.length > 0 && errors.length === 0);
   const id = typeof source.job_id === "string" && source.job_id ? source.job_id : fallbackId;
+  const snapshot = parseWanGpJobSnapshot({
+    ...source,
+    job_id: id,
+    done: true,
+    result: { ...result, success: result.success ?? (outputPaths.length > 0 && !toArray(result.errors).length) },
+  });
   return {
-    id,
-    status: cancelled ? "cancelled" : success ? "completed" : "failed",
+    ...snapshot,
     progressPercent: 100,
-    statusMessage: cancelled ? "Cancelled" : success ? "Completed" : "Generation failed",
-    outputPaths,
-    error: success || cancelled ? undefined : errors[0] ?? "WanGP generation failed.",
+    statusMessage: snapshot.status === "cancelled" ? "Cancelled" : snapshot.status === "completed" ? "Completed" : "Generation failed",
+    error: snapshot.status === "failed" ? snapshot.error ?? "WanGP generation failed." : undefined,
   };
+}
+
+export function resolveV2OutputPath(outputPath: string, outputRoot: string) {
+  if (!outputPath.startsWith("@")) return outputPath;
+  if (!/^@outputs[\\/]/.test(outputPath)) throw new Error(`WanGP returned an unsupported output path: ${outputPath}`);
+  const resolved = path.resolve(outputRoot, ...outputPath.slice(9).split(/[\\/]/));
+  if (!isPathInsideRoot(resolved, outputRoot)) throw new Error("WanGP output path is outside the configured output root.");
+  return resolved;
 }
 
 /** v2 advertises `wait` as a constant when the server was started without `--mcp-async`. */
 export function asyncGenerationAllowed(contract: unknown) {
   const action = isRecord(contract) && isRecord(contract.action) ? contract.action : undefined;
-  const parameters = action && isRecord(action.parameters) ? action.parameters : undefined;
-  const properties = parameters && isRecord(parameters.properties) ? parameters.properties : undefined;
+  return waitSchemaAllowsAsync(action?.parameters);
+}
+
+/** Reads `wait` from a JSON schema, either an action contract's parameters or a tool's inputSchema. */
+export function waitSchemaAllowsAsync(parameters: unknown) {
+  const properties = isRecord(parameters) && isRecord(parameters.properties) ? parameters.properties : undefined;
   const wait = properties && isRecord(properties.wait) ? properties.wait : undefined;
   if (!wait) return true;
   if (wait.const === true) return false;
   return !(Array.isArray(wait.enum) && wait.enum.length === 1 && wait.enum[0] === true);
+}
+
+/** Newer v2 search rows carry only `model_type`, `name` and `accelerated`; the rest lives in `capabilities`. */
+export function isCompactV2ModelRecord(model: Record<string, unknown>) {
+  return model.family === undefined || model.main_output === undefined || model.inputs === undefined;
 }

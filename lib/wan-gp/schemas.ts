@@ -30,6 +30,9 @@ export const availabilitySchema = z.object({ status: z.enum(["available", "parti
 const mcpJobSchema = z.object({
   job_id: z.string().min(1),
   done: z.boolean(),
+  status: z.string().optional(),
+  note: z.string().optional(),
+  progress: z.record(z.string(), z.unknown()).nullable().optional(),
   cancel_requested: z.boolean().default(false),
   events: z.array(z.object({ kind: z.string(), data: z.unknown().optional() })).default([]),
   result: z.object({
@@ -40,18 +43,26 @@ const mcpJobSchema = z.object({
 
 export function parseWanGpJobSnapshot(value: unknown) {
   const snapshot = mcpJobSchema.parse(value);
-  const latestProgress = [...snapshot.events].reverse().find((event) => event.kind === "progress")?.data;
+  const latestProgress = snapshot.progress ?? [...snapshot.events].reverse().find((event) => event.kind === "progress")?.data;
   const progressRecord = latestProgress && typeof latestProgress === "object" ? latestProgress as Record<string, unknown> : {};
   const latestStatus = [...snapshot.events].reverse().find((event) => event.kind === "status")?.data;
-  const status = !snapshot.done ? (snapshot.cancel_requested ? "running" as const : snapshot.events.some((event) => event.kind === "started") ? "running" as const : "queued" as const)
-    : snapshot.result?.cancelled ? "cancelled" as const : snapshot.result?.success ? "completed" as const : "failed" as const;
+  const uncertain = snapshot.status === "unknown_after_restart";
+  const terminal = snapshot.done || ["done", "error", "interrupted"].includes(snapshot.status ?? "");
+  const status = uncertain ? "failed" as const : !terminal
+    ? (snapshot.cancel_requested || snapshot.status === "running" || snapshot.progress || snapshot.events.some((event) => event.kind === "started" || event.kind === "progress") ? "running" as const : "queued" as const)
+    : snapshot.result?.cancelled || snapshot.status === "interrupted" ? "cancelled" as const : snapshot.result?.success ? "completed" as const : "failed" as const;
+  const step = progressRecord.current_step;
+  const total = progressRecord.total_steps;
+  const progressPercent = typeof step === "number" && typeof total === "number" && total > 0
+    ? Math.min(100, Math.max(0, step / total * 100))
+    : typeof progressRecord.progress === "number" ? progressRecord.progress : undefined;
   return {
     id: snapshot.job_id,
     status,
-    progressPercent: typeof progressRecord.progress === "number" ? progressRecord.progress : undefined,
+    progressPercent,
     statusMessage: typeof latestStatus === "string" ? latestStatus : typeof progressRecord.status === "string" ? progressRecord.status : undefined,
     outputPaths: snapshot.result?.generated_files,
-    error: snapshot.result?.errors[0]?.message,
+    error: uncertain ? snapshot.note ?? "WanGP restarted before the job outcome was recorded. Inspect its queue and gallery before retrying." : snapshot.result?.errors[0]?.message,
   };
 }
 

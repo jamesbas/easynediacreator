@@ -12,11 +12,12 @@ import type { LoraAccelerationPreset, LoraCatalog } from "@/lib/types";
 import type { GenerationControls } from "@/lib/wan-gp/generation-controls";
 import { supportsTextToImage } from "@/lib/wan-gp/text-to-image";
 import { EnhancePromptButton } from "./enhance-prompt-button";
+import { FiboPromptHelp } from "./fibo-prompt-help";
 import { InsertCharacterButton } from "./insert-character-button";
 import { LoraSelector, readLoraSelections } from "./lora-selector";
 
 /** `maxReferenceImages` is the total `image_refs` budget; on Krea 2 the edited frame takes one of those slots. */
-type FormModel = { key: string; logicalKey: string; displayName: string; availability: string; capabilities: string[]; maxReferenceImages?: number; maxReferenceImagesWithSource?: number; controls: GenerationControls; loraCatalog: LoraCatalog; defaultLoras: { name: string; strength: number }[] };
+type FormModel = { key: string; logicalKey: string; displayName: string; availability: string; capabilities: string[]; maxReferenceImages?: number; maxReferenceImagesWithSource?: number; lockedGuidance?: number; controls: GenerationControls; loraCatalog: LoraCatalog; defaultLoras: { name: string; strength: number }[] };
 type AssetOption = { id: string; filename: string; contentUrl: string };
 type ReferenceFile = { id: string; file: File; preview: string };
 const MAX_BATCH_SOURCES = 10;
@@ -80,7 +81,8 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
   const fallbackReferenceLimit = (skipSource ? referenceModels[0]?.maxReferenceImages : referenceModels[0]?.maxReferenceImagesWithSource) ?? 0;
   const batchPreset = faceSwap || sharpenUnblur;
   const sourceCount = sourceFiles.length || (sourceUploadId || sourceAssetId ? 1 : 0);
-  const effectiveGuidance = faceSwap ? 1 : accelerationPreset?.settings.guidanceScale ?? guidanceScale;
+  const fiboTurbo = selected?.logicalKey === "fibo2-edit" && selected.lockedGuidance === 1;
+  const effectiveGuidance = faceSwap ? 1 : selected?.lockedGuidance ?? accelerationPreset?.settings.guidanceScale ?? guidanceScale;
   const effectiveSolver = faceSwap ? "lightning" : accelerationPreset?.settings.sampleSolver ?? sampleSolver;
 
   const selectModel = (nextKey: string) => {
@@ -334,7 +336,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
             faceSwapGender,
             sharpenUnblur,
             prompt,
-            negativePrompt: data.get("negativePrompt"),
+            negativePrompt: fiboTurbo ? "" : data.get("negativePrompt"),
             modelKey,
             resolution: data.get("resolution") || undefined,
             steps,
@@ -421,8 +423,9 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
       <section className="border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-7">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-3"><label htmlFor="edit-prompt" className="block text-sm font-bold">Edit prompt</label><span className="flex flex-wrap items-center gap-2"><EnhancePromptButton enabled={promptEnhancerEnabled} prompt={prompt} disabled={batchPreset} context={{ workflowType: "image-edit", modelKey, hasSourceImage: !skipSource && sourceCount > 0, referenceCount }} prepareImages={prepareEnhanceImages} onChange={setPrompt} onError={setError} /><InsertCharacterButton characters={characters} prompt={prompt} textarea={promptRef} disabled={faceSwap} onInsert={(value) => { setError(""); setPrompt(value); }} onOverflow={setError} /></span></div>
         <textarea ref={promptRef} id="edit-prompt" name="prompt" required readOnly={faceSwap} rows={7} maxLength={4000} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Describe what should change and what should stay the same..." className="w-full rounded-md border border-[#b8beb7] bg-white p-4 leading-7 outline-none focus:border-[var(--teal)] read-only:bg-[#f1f0eb]" />
-        <label htmlFor="edit-negative-prompt" className="mb-2 mt-5 block text-sm font-bold">Negative prompt</label>
-        <textarea id="edit-negative-prompt" name="negativePrompt" rows={4} maxLength={4000} defaultValue={initialRequest?.negativePrompt ?? DEFAULT_NEGATIVE_PROMPT} className="w-full rounded-md border border-[#b8beb7] bg-white p-4 text-sm leading-6 outline-none focus:border-[var(--teal)]" />
+        {selected?.logicalKey === "fibo2-edit" && <FiboPromptHelp editing={fiboTurbo || !skipSource && sourceCount > 0 || referenceCount > 0} />}
+        <label htmlFor="edit-negative-prompt" className="mb-2 mt-5 block text-sm font-bold">Negative prompt{fiboTurbo ? " (unused by Edit Turbo)" : ""}</label>
+        <textarea key={selected?.logicalKey === "fibo2-edit" ? "fibo" : "other"} id="edit-negative-prompt" name="negativePrompt" rows={4} maxLength={4000} disabled={fiboTurbo} defaultValue={initialRequest?.negativePrompt ?? (selected?.logicalKey === "fibo2-edit" ? "" : DEFAULT_NEGATIVE_PROMPT)} className="w-full rounded-md border border-[#b8beb7] bg-white p-4 text-sm leading-6 outline-none focus:border-[var(--teal)]" />
         {error && <p role="alert" className="mt-3 text-sm font-semibold text-[var(--accent)]">{error}</p>}
       </section>
     </div>
@@ -448,7 +451,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
       {referenceCount > 0 && !selected?.maxReferenceImages && <p className="-mt-3 text-[0.68rem] leading-4 text-[var(--accent)]">This model ignores reference images. Remove them or choose a reference-capable model.</p>}
       <label className="block text-sm font-bold">Resolution<select name="resolution" key={modelKey} defaultValue={reuseSelections ? initialRequest?.resolution ?? selected?.controls.defaultResolution : selected?.controls.defaultResolution} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3">{(selected?.controls.resolutions ?? [{ label: "1024x1024", value: "1024x1024" }]).map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>
       <label className="block text-sm font-bold">Steps<input name="steps" type="number" min={selected?.controls.steps.min ?? 1} max={selected?.controls.steps.max ?? 200} step={selected?.controls.steps.step ?? 1} value={accelerationPreset?.settings.numInferenceSteps ?? steps} disabled={faceSwap || accelerationPreset?.settings.numInferenceSteps !== undefined} onChange={(event) => setSteps(Number(event.target.value))} required className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" /></label>
-      {selected?.controls.guidance && <label className="block text-sm font-bold">Guidance (CFG)<input name="guidanceScale" type="number" min={selected.controls.guidance.min} max={selected.controls.guidance.max} step={selected.controls.guidance.step} value={effectiveGuidance} disabled={faceSwap || accelerationPreset?.settings.guidanceScale !== undefined} onChange={(event) => setGuidanceScale(Number(event.target.value))} required className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" /></label>}
+      {selected?.controls.guidance && <label className="block text-sm font-bold">Guidance (CFG)<input name="guidanceScale" type="number" min={selected.controls.guidance.min} max={selected.controls.guidance.max} step={selected.controls.guidance.step} value={effectiveGuidance} disabled={faceSwap || selected.lockedGuidance !== undefined || accelerationPreset?.settings.guidanceScale !== undefined} onChange={(event) => setGuidanceScale(Number(event.target.value))} required className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" /></label>}
       {faceSwap ? <div className="border-t border-[var(--line)] pt-4"><label className="block text-sm font-bold">Face to swap in<select value={faceSwapGender} onChange={(event) => selectFaceSwapGender(event.target.value as CharacterGender)} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3">{CHARACTER_GENDERS.map((choice) => <option key={choice} value={choice}>{choice === "female" ? "Woman" : "Man"}</option>)}</select></label><p className="mt-2 text-[0.68rem] leading-4 text-[var(--muted)]">Sets the subject wording in the head-swap prompt.</p><p className="mt-4 text-sm font-bold">Face-swap LoRAs</p><div className="mt-3 space-y-2">{FACE_SWAP_LORAS.map((lora) => <div key={lora.name} className="grid grid-cols-[minmax(0,1fr)_42px] gap-2 text-xs"><span className="truncate" title={lora.name}>{lora.name.split("/").at(-1)}</span><strong className="text-right">{lora.strength}</strong></div>)}</div></div> : sharpenUnblur ? <div className="border-t border-[var(--line)] pt-4"><p className="text-sm font-bold">Sharpen and Unblur LoRA</p><div className="mt-3 grid grid-cols-[minmax(0,1fr)_42px] gap-2 text-xs"><span className="truncate" title={SHARPEN_UNBLUR_LORA.name}>{SHARPEN_UNBLUR_LORA.name}</span><strong className="text-right">{SHARPEN_UNBLUR_LORA.strength}</strong></div><p className="mt-2 text-[0.68rem] leading-4 text-[var(--muted)]">Other LoRAs are disabled for this preset.</p></div> : <LoraSelector key={modelKey} catalog={selected?.loraCatalog ?? { supported: false, loras: [], reason: "Select a model first." }} initialLoras={reuseSelections ? initialRequest?.loras : selected?.defaultLoras} initialPresetId={reuseSelections ? initialRequest?.loraPresetId : undefined} onPresetChange={(next) => { if (next) { previousAccelerationValues.current = { steps, guidance: guidanceScale }; setAccelerationPreset(next); } else { setAccelerationPreset(undefined); setSteps(previousAccelerationValues.current.steps); setGuidanceScale(previousAccelerationValues.current.guidance); } }} />}
       <details className="border-t border-[var(--line)] pt-4"><summary className="cursor-pointer text-sm font-bold">Advanced</summary><div className="mt-4 space-y-4">
         {selected?.controls.solvers.length ? <label className="block text-sm font-bold">Solver<select className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" value={effectiveSolver} disabled={faceSwap || accelerationPreset?.settings.sampleSolver !== undefined} onChange={(event) => setSampleSolver(event.target.value)}><option value="">Model default</option>{faceSwap && !selected.controls.solvers.some((choice) => choice.value === "lightning") && <option value="lightning">Lightning</option>}{selected.controls.solvers.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label> : null}

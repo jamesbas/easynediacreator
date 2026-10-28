@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeWanGpClient } from "@/lib/wan-gp/fake-client";
-import { discoverModels, getWanGpCapabilities, matchModel } from "@/lib/wan-gp/discovery";
+import { discoverModels, getWanGpCapabilities, matchingModels, matchModel } from "@/lib/wan-gp/discovery";
 
 describe("model discovery", () => {
   it("maps configured logical models to compatible WanGP model types", async () => {
@@ -72,6 +72,19 @@ describe("model discovery", () => {
       { modelType: "flux2_klein_9b_nvfp4", name: "Flux.2 Klein 9B NVFP4", family: "flux2", output: "image" as const, inputs: ["text", "image"], availability: "available" as const },
     ];
     expect(matchModel({ key: "flux-klein-9b", displayName: "Flux", workflowType: "image-create", family: "flux", output: "image", namePattern: /klein.*9b/i }, models)?.modelType).toBe("flux2_klein_9b_nvfp4");
+  });
+
+  it("matches Qwen Image 2.1, which WanGP reports under the qwen_image_2 group", () => {
+    const models = [
+      { modelType: "qwen_image_20B", name: "Qwen Image Text2Image 20B", family: "qwen", output: "image" as const, inputs: ["text"], availability: "available" as const },
+      { modelType: "qwen_image_21_7B", name: "Qwen Image 2.1 TextImage2Image 7B", family: "qwen_image_2", output: "image" as const, inputs: ["text", "image"], availability: "available" as const },
+    ];
+    const rule = { key: "qwen-image", displayName: "Qwen Image", workflowType: "image-create" as const, family: "qwen", output: "image" as const, namePattern: /qwen(?!.*edit)/i };
+    expect(matchingModels(rule, models).map((model) => model.modelType)).toEqual(["qwen_image_20B", "qwen_image_21_7B"]);
+    const editRule = { key: "qwen-image-edit", displayName: "Qwen Image Edit", workflowType: "image-edit" as const, family: "qwen", output: "image" as const, requiresImage: true, namePattern: /qwen.*(edit|2\.1)/i };
+    const withEdit = [...models, { modelType: "qwen_image_edit_20B", name: "Qwen Image Edit 20B", family: "qwen", output: "image" as const, inputs: ["text", "image"], availability: "available" as const }];
+    expect(matchingModels(editRule, withEdit).map((model) => model.modelType)).toEqual(["qwen_image_21_7B", "qwen_image_edit_20B"]);
+    expect(matchingModels(rule, withEdit).map((model) => model.modelType)).toEqual(["qwen_image_20B", "qwen_image_21_7B"]);
   });
 
   it("continues discovery when WanGP cannot serialize a full model schema", async () => {

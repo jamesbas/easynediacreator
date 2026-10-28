@@ -36,6 +36,7 @@ export function getLoraDirectoryName(schema: Record<string, unknown>) {
   if (family === "qwen") return "qwen";
   if (family === "ltx2") return "ltx2";
   if (family === "krea2") return "krea2";
+  if (family === "fibo2") return "fibo2";
   if (family === "flux" || family === "flux2") {
     if (baseModelType.includes("flux2_klein_9b")) return "flux2_klein_9b";
     if (baseModelType.includes("flux2_klein_4b")) return "flux2_klein_4b";

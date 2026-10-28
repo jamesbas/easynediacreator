@@ -2,6 +2,7 @@ import type { ImageCreateRequest } from "@/lib/requests";
 import { createJob } from "@/lib/runtime/job-registry";
 import { getModels } from "@/lib/runtime/model-cache";
 import { buildFluxKleinImageSettings } from "@/lib/wan-gp/adapters/flux-klein-image";
+import { buildFibo2ImageSettings } from "@/lib/wan-gp/adapters/fibo2-image";
 import { buildKrea2ImageSettings } from "@/lib/wan-gp/adapters/krea2-image";
 import { buildQwenImageSettings } from "@/lib/wan-gp/adapters/qwen-image";
 import { getGenerationControls, validateGenerationControls } from "@/lib/wan-gp/generation-controls";
@@ -25,6 +26,8 @@ export async function createImage(request: ImageCreateRequest) {
   const preset = resolveLoraPreset(request.loraPresetId, normalizedRequest.loras, model.loraCatalog, model.modelType, "image-create");
   const settings = model.logicalKey === "qwen-image"
     ? buildQwenImageSettings(normalizedRequest, model.defaults, model.schema, model.modelType, references)
+    : model.logicalKey === "fibo2"
+      ? buildFibo2ImageSettings(normalizedRequest, model.defaults, model.schema, model.modelType, undefined, references)
     : model.logicalKey === "krea-2"
       ? buildKrea2ImageSettings(normalizedRequest, model.defaults, model.schema, model.modelType)
       : buildFluxKleinImageSettings(normalizedRequest, model.defaults, model.schema, model.modelType, references);

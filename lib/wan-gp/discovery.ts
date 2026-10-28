@@ -17,11 +17,13 @@ const rules: LogicalRule[] = [
   // Krea 2 RAW and Turbo are text-to-image only: WanGP publishes `image_ref_choices`
   // on the Identity Edit checkpoints alone, so a reference sent here is discarded.
   { key: "krea-2", displayName: "Krea 2", workflowType: "image-create", family: "krea2", output: "image", namePattern: /krea(?!.*edit)/i, preferredPatterns: [/turbo/i] },
-  { key: "qwen-image-edit", displayName: "Qwen Image Edit", workflowType: "image-edit", family: "qwen", output: "image", requiresImage: true, namePattern: /qwen.*edit/i, maxReferenceImages: 8 },
+  { key: "fibo2", displayName: "Fibo 2.0 Dev", workflowType: "image-create", family: "fibo2", output: "image", namePattern: /fibo(?!.*turbo)/i, maxReferenceImages: 4 },
+  { key: "qwen-image-edit", displayName: "Qwen Image Edit", workflowType: "image-edit", family: "qwen", output: "image", requiresImage: true, namePattern: /qwen.*(edit|2\.1)/i, maxReferenceImages: 8 },
   { key: "flux-klein-9b", displayName: "Flux.2 Klein 9B", workflowType: "image-edit", family: "flux", output: "image", requiresImage: true, namePattern: /klein.*9b/i },
   // Krea 2 Identity Edit conditions on three `image_refs` entries in total, and
   // the image being edited occupies the first when one is supplied.
   { key: "krea-2-edit", displayName: "Krea 2 Identity Edit", workflowType: "image-edit", family: "krea2", output: "image", namePattern: /krea.*edit/i, preferredPatterns: [/turbo/i], maxReferenceImages: 3, sourceUsesReferenceSlot: true },
+  { key: "fibo2-edit", displayName: "Fibo 2.0 Edit", workflowType: "image-edit", family: "fibo2", output: "image", requiresImage: true, namePattern: /fibo/i, preferredPatterns: [/turbo/i], maxReferenceImages: 4, sourceUsesReferenceSlot: true },
 ];
 
 function enabled(rule: LogicalRule) {
@@ -53,7 +55,8 @@ export function selectionKey(rule: Pick<LogicalRule, "workflowType" | "key">) { 
 export function matchingModels(rule: LogicalRule, models: WanGpModelSummary[]) {
   return models.filter((model) => {
     const family = model.family.toLowerCase();
-    const familyMatches = rule.family === "flux" ? family === "flux" || family === "flux2" : family === rule.family;
+    // WanGP reports Qwen Image 2.1 under its UI group (`qwen_image_2`) rather than `qwen`.
+    const familyMatches = rule.family === "flux" ? family === "flux" || family === "flux2" : rule.family === "qwen" ? family === "qwen" || family === "qwen_image_2" : family === rule.family;
     return familyMatches && model.output === rule.output && (!rule.modelType || model.modelType === rule.modelType) && (!rule.requiresImage || model.inputs.includes("image")) && (!rule.namePattern || rule.namePattern.test(model.name));
   });
 }

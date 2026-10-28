@@ -54,4 +54,22 @@ describe("WanGP MCP response normalization", () => {
   it("normalizes completed MCP job snapshots and generated files", () => {
     expect(parseWanGpJobSnapshot({ job_id: "abc", done: true, cancel_requested: false, events: [], result: { success: true, cancelled: false, generated_files: ["C:\\outputs\\clip.mp4"], errors: [] } })).toMatchObject({ id: "abc", status: "completed", outputPaths: ["C:\\outputs\\clip.mp4"] });
   });
+
+  it("uses current top-level phase progress even when events are omitted", () => {
+    expect(parseWanGpJobSnapshot({ job_id: "abc", done: false, progress: { phase: "denoising", status: "Rendering", current_step: 3, total_steps: 8, progress: 1 } }))
+      .toMatchObject({ status: "running", progressPercent: 37.5, statusMessage: "Rendering" });
+    expect(parseWanGpJobSnapshot({ job_id: "abc", done: false, progress: { current_step: 1, total_steps: null } }).progressPercent).toBeUndefined();
+  });
+
+  it("preserves legacy event progress and queued snapshots", () => {
+    expect(parseWanGpJobSnapshot({ job_id: "abc", done: false, events: [{ kind: "progress", data: { progress: 25, status: "Rendering" } }] }))
+      .toMatchObject({ status: "running", progressPercent: 25, statusMessage: "Rendering" });
+    expect(parseWanGpJobSnapshot({ job_id: "abc", done: false }).status).toBe("queued");
+  });
+
+  it("surfaces interrupted and uncertain recovered jobs instead of polling forever", () => {
+    expect(parseWanGpJobSnapshot({ job_id: "abc", done: true, status: "interrupted" }).status).toBe("cancelled");
+    expect(parseWanGpJobSnapshot({ job_id: "abc", done: false, status: "unknown_after_restart", note: "Inspect queue and gallery before retrying." }))
+      .toMatchObject({ status: "failed", error: "Inspect queue and gallery before retrying." });
+  });
 });

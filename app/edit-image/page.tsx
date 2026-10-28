@@ -7,6 +7,7 @@ import { getJob } from "@/lib/runtime/job-registry";
 import { listOutputs, publicAsset } from "@/lib/runtime/output-registry";
 import { getGenerationControls } from "@/lib/wan-gp/generation-controls";
 import { getImageFallbackResolutions } from "@/lib/wan-gp/image-presets";
+import { lockedGuidanceScale } from "@/lib/wan-gp/image-guidance";
 import { referenceImageLimit } from "@/lib/wan-gp/reference-images";
 import { isPromptEnhancerConfigured } from "@/lib/prompt-enhancer/lm-studio";
 
@@ -15,7 +16,7 @@ export default async function EditImagePage({ searchParams }: { searchParams: Pr
   const preferences = await getAppPreferences();
   let discovered: Awaited<ReturnType<typeof getModels>> = [];
   try { discovered = await getModels(); } catch {}
-  const models = discovered.filter((model) => model.workflowType === "image-edit" && model.visible).map((model) => ({ key: model.key, logicalKey: model.logicalKey, displayName: model.displayName, availability: model.availability, capabilities: model.capabilities, maxReferenceImages: model.maxReferenceImages, maxReferenceImagesWithSource: referenceImageLimit(model, true), controls: getGenerationControls(model.schema, model.defaults, { workflow: "image", fallbackResolutions: getImageFallbackResolutions(model.logicalKey), fallbackResolution: typeof model.defaults.resolution === "string" ? model.defaults.resolution : "1024x1024" }), loraCatalog: model.loraCatalog, defaultLoras: preferences.defaultLoras[`image-edit:${model.key}`] ?? preferences.defaultLoras[`image-edit:${model.logicalKey}`] ?? [] }));
+  const models = discovered.filter((model) => model.workflowType === "image-edit" && model.visible).map((model) => ({ key: model.key, logicalKey: model.logicalKey, displayName: model.displayName, availability: model.availability, capabilities: model.capabilities, maxReferenceImages: model.maxReferenceImages, maxReferenceImagesWithSource: referenceImageLimit(model, true), lockedGuidance: model.logicalKey === "fibo2-edit" ? lockedGuidanceScale(model.logicalKey, model.modelType) : undefined, controls: getGenerationControls(model.schema, model.defaults, { workflow: "image", fallbackResolutions: getImageFallbackResolutions(model.logicalKey), fallbackResolution: typeof model.defaults.resolution === "string" ? model.defaults.resolution : "1024x1024" }), loraCatalog: model.loraCatalog, defaultLoras: preferences.defaultLoras[`image-edit:${model.key}`] ?? preferences.defaultLoras[`image-edit:${model.logicalKey}`] ?? [] }));
   const assets = listOutputs().filter((asset) => asset.type === "image").map(publicAsset).map(({ id, filename, contentUrl }) => ({ id, filename, contentUrl }));
   const { source, fromJob } = await searchParams;
   const snapshot = fromJob ? getJob(fromJob)?.requestSnapshot : undefined;

@@ -32,6 +32,7 @@ export const KREA2_IMAGE_CHOICES = [
 ] as const;
 
 export function getImageFallbackResolutions(modelKey: string) {
+  if (modelKey === "fibo2" || modelKey === "fibo2-edit") return ["1024x1024", "1344x768", "768x1344", "1152x896", "896x1152"];
   if (modelKey === "qwen-image" || modelKey === "qwen-image-edit") return QWEN_IMAGE_1080P_CHOICES.map((choice) => ({ ...choice }));
   if (modelKey === "krea-2" || modelKey === "krea-2-edit") return KREA2_IMAGE_CHOICES.map((choice) => ({ ...choice }));
   if (modelKey === "flux-klein-9b") return [...FLUX_KLEIN_IMAGE_PRESET.resolutions];

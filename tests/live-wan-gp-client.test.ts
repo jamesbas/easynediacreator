@@ -1,9 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import path from "node:path";
 
 const mcp = vi.hoisted(() => ({
   callTool: vi.fn(),
   connect: vi.fn(),
   listTools: vi.fn(),
+  loadCheckpointIndex: vi.fn(),
+}));
+
+vi.mock("@/lib/config", async (importOriginal) => {
+  const { config } = await importOriginal<typeof import("@/lib/config")>();
+  return { config: { ...config, WANGP_CKPTS_ROOT: "C:\\fixture\\ckpts" } };
+});
+
+vi.mock("@/lib/wan-gp/api-v2", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/wan-gp/api-v2")>(),
+  loadCheckpointIndex: mcp.loadCheckpointIndex,
 }));
 
 vi.mock("@modelcontextprotocol/sdk/client/index.js", () => ({
@@ -19,6 +31,7 @@ vi.mock("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({
 }));
 
 import { LiveWanGpClient } from "@/lib/wan-gp/live-client";
+import { config } from "@/lib/config";
 
 function model(modelType: string) {
   return { model_type: modelType, name: modelType, family: "fixture", main_output: ["image"], inputs: ["text"] };
@@ -33,6 +46,7 @@ describe("LiveWanGpClient", () => {
     mcp.callTool.mockReset();
     mcp.connect.mockReset();
     mcp.listTools.mockReset();
+    mcp.loadCheckpointIndex.mockReset().mockResolvedValue(undefined);
   });
 
   it("collects every bounded model page advertised by current Wan2GP", async () => {
@@ -82,6 +96,182 @@ describe("LiveWanGpClient", () => {
 
     await expect(new LiveWanGpClient("http://wan-gp.test/mcp").getModelSchema("legacy-model"))
       .resolves.toEqual({ metadata: { model_type: "legacy-model" } });
+  });
+
+  it("completes compact v2 search rows from each model's capabilities", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+    ] });
+    mcp.callTool.mockImplementation(({ name, arguments: args }) => {
+      if (name === "wangp_models") return Promise.resolve(result({ status: "done", models: [
+        { model_type: "flux2_klein_9b", name: "Flux 2 Klein 9B", accelerated: "native" },
+        { model_type: "broken", name: "Broken", accelerated: "none" },
+      ], count: 2, has_more: false }));
+      if (args.model_type === "broken") return Promise.resolve({ isError: true, content: [{ type: "text", text: "unknown model" }] });
+      return Promise.resolve(result({ metadata: { model_type: "flux2_klein_9b", name: "Flux 2 Klein 9B", family: "flux2", main_output: ["image"], inputs: ["text", "image"], finetune: false, media_inputs: { image: ["reference"] } } }));
+    });
+    const client = new LiveWanGpClient("http://wan-gp.test/mcp");
+
+    const models = await client.listModels("image");
+    const metadata = await client.getModelMetadata("flux2_klein_9b");
+
+    expect(models).toEqual([{ modelType: "flux2_klein_9b", name: "Flux 2 Klein 9B", family: "flux2", output: "image", inputs: ["text", "image"], finetune: false, availability: "available" }]);
+    expect(metadata).toMatchObject({ family: "flux2", media_inputs: { image: { reference: true } } });
+    expect(mcp.callTool.mock.calls.filter(([call]) => call.arguments.model_type === "flux2_klein_9b")).toHaveLength(1);
+  });
+
+  it("submits v2 generation as one flat settings object", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_generate", inputSchema: { type: "object", properties: { settings: {}, wait: { type: "boolean", default: true, const: true }, timeout_s: {}, event_limit: {} } } },
+    ] });
+    mcp.callTool.mockResolvedValue(result({ job_id: "job-1", done: true, result: { success: true, generated_files: ["out.png"], errors: [] } }));
+    const client = new LiveWanGpClient("http://wan-gp.test/mcp");
+
+    const { jobId } = await client.generate("flux2_klein_9b", { prompt: "a cat" });
+
+    expect(mcp.callTool).toHaveBeenCalledOnce();
+    expect(mcp.callTool.mock.calls[0][0]).toEqual({ name: "wangp_generate", arguments: { settings: { prompt: "a cat", model_type: "flux2_klein_9b" }, wait: true, event_limit: 0 } });
+    await expect(client.getJob(jobId)).resolves.toMatchObject({ status: "completed", outputPaths: ["out.png"] });
+  });
+
+  it("reads hidden checkpoint and metadata properties without breaking older definitions", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+    ] });
+    mcp.loadCheckpointIndex.mockResolvedValue({ has: (name: string) => name === "base.safetensors", size: 1 });
+    mcp.callTool.mockImplementation(({ name, arguments: args }) => {
+      if (name === "wangp_models") return Promise.resolve(result({ models: [model("edit")], has_more: false }));
+      if (args.arguments.property === "URLs") return Promise.resolve(result({ URLs: "base" }));
+      if (args.arguments.property === "metadata") return Promise.resolve(result({ metadata: { setting_values: { video_prompt_type: { image_ref_choices: { choices: [["Reference", "KI"]] } } } } }));
+      if (args.model_type === "base") return Promise.resolve(result({ URLs: ["https://example.test/base.safetensors"], metadata: {} }));
+      return Promise.resolve(result({ model_type: "edit", other_declarations: ["URLs", "metadata"], sample_solvers: [["Default", "default"]] }));
+    });
+    const client = new LiveWanGpClient("http://wan-gp.test/mcp");
+
+    const models = await client.listModels("image");
+    const [schema, availability] = await Promise.all([client.getModelSchema("edit"), client.getModelAvailability("edit")]);
+
+    expect(models[0].availability).toBe("available");
+    expect(availability.status).toBe("available");
+    expect(schema).toMatchObject({ metadata: { setting_values: { video_prompt_type: { image_ref_choices: { choices: [["Reference", "KI"]] } } } }, model_def: { sample_solvers: [["Default", "default"]] } });
+    expect(mcp.callTool.mock.calls.filter(([call]) => call.arguments.model_type === "edit" && call.arguments.arguments.property === "URLs")).toHaveLength(1);
+    expect(mcp.callTool.mock.calls.filter(([call]) => call.arguments.model_type === "base")).toHaveLength(1);
+  });
+
+  it("does not classify an unreadable checkpoint declaration as a missing model", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+    ] });
+    mcp.loadCheckpointIndex.mockResolvedValue({ has: () => true, size: 1 });
+    mcp.callTool.mockImplementation(({ name, arguments: args }) => {
+      if (name === "wangp_models") return Promise.resolve(result({ models: [model("broken"), model("installed")], has_more: false }));
+      if (args.model_type === "broken") return Promise.reject(new Error("Declaration unavailable"));
+      return Promise.resolve(result({ URLs: ["https://example.test/installed.safetensors"] }));
+    });
+    const client = new LiveWanGpClient("http://wan-gp.test/mcp");
+
+    expect(await client.listModels("image")).toMatchObject([{ modelType: "broken", availability: "partial" }, { modelType: "installed", availability: "available" }]);
+    await expect(client.getModelAvailability("broken")).resolves.toMatchObject({ status: "partial", reason: expect.stringContaining("declarations") });
+  });
+
+  it("resolves compact synchronous gallery outputs under the configured output root", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_generate", inputSchema: { type: "object", properties: { settings: {}, wait: { const: true } } } },
+    ] });
+    mcp.callTool.mockResolvedValue(result({ job_id: "compact", done: true, status: "done", result: { success: true, gallery_items: [{ media_id: "image_1", path: "@outputs\\scene\\image.png" }] } }));
+    const client = new LiveWanGpClient("http://wan-gp.test/mcp");
+
+    const { jobId } = await client.generate("fixture", { prompt: "a cat" });
+
+    await expect(client.getJob(jobId)).resolves.toMatchObject({ status: "completed", outputPaths: [path.join(config.WANGP_OUTPUT_ROOT, "scene", "image.png")] });
+  });
+
+  it("resolves media-ID-only polled outputs through authorized file metadata", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+    ] });
+    mcp.callTool.mockImplementation(({ arguments: args }) => Promise.resolve(result(args.action === "get_job"
+      ? { job_id: "compact", done: true, status: "done", result: { success: true, gallery_items: [{ media_id: "video_1" }, { media_id: "video_2", path: "@outputs/second.mp4" }] } }
+      : { path: "@outputs/first.mp4", filename: "first.mp4" })));
+
+    await expect(new LiveWanGpClient("http://wan-gp.test/mcp").getJob("compact")).resolves.toMatchObject({
+      status: "completed", outputPaths: [path.join(config.WANGP_OUTPUT_ROOT, "first.mp4"), path.join(config.WANGP_OUTPUT_ROOT, "second.mp4")],
+    });
+    expect(mcp.callTool).toHaveBeenLastCalledWith({ name: "wangp_session", arguments: { action: "create_file_download", arguments: { source: "video_1" } } });
+  });
+
+  it("surfaces media resolution failures rather than completing with no output", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+    ] });
+    mcp.callTool.mockImplementation(({ arguments: args }) => args.action === "get_job"
+      ? Promise.resolve(result({ job_id: "compact", done: true, result: { success: true, gallery_items: [{ media_id: "video_1" }] } }))
+      : Promise.reject(new Error("Output is no longer authorized")));
+
+    await expect(new LiveWanGpClient("http://wan-gp.test/mcp").getJob("compact")).rejects.toThrow("Output is no longer authorized");
+  });
+
+  it("submits v2 generation without waiting when the server allows async jobs", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_generate", inputSchema: { type: "object", properties: { settings: {}, wait: { type: "boolean", default: true } } } },
+    ] });
+    mcp.callTool.mockResolvedValue(result({ job_id: "job-2", done: false }));
+
+    const { jobId } = await new LiveWanGpClient("http://wan-gp.test/mcp").generate("flux2_klein_9b", { prompt: "a cat" });
+
+    expect(jobId).toBe("job-2");
+    expect(mcp.callTool.mock.calls[0][0]).toEqual({ name: "wangp_generate", arguments: { settings: { prompt: "a cat", model_type: "flux2_klein_9b" }, wait: false } });
+  });
+
+  it("preserves the earlier v2 wrapped generation and cancellation contract", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_generate", inputSchema: { type: "object", properties: { action: {}, arguments: {} } } },
+    ] });
+    mcp.callTool.mockImplementation(({ name, arguments: args }) => Promise.resolve(result(
+      name === "wangp_generate" && args.arguments === null
+        ? { action: { parameters: { properties: { wait: { type: "boolean" } } } } }
+        : args.action === "get_job"
+          ? { job_id: "wrapped", done: false, result: null, progress: { current_step: 2, total_steps: 4, status: "Rendering" } }
+          : { job_id: "wrapped", done: false },
+    )));
+    const client = new LiveWanGpClient("http://wan-gp.test/mcp");
+
+    await expect(client.generate("fixture", { prompt: "a cat" })).resolves.toEqual({ jobId: "wrapped" });
+    expect(mcp.callTool.mock.calls[1][0]).toEqual({ name: "wangp_generate", arguments: { action: "generate", arguments: { source: { prompt: "a cat", model_type: "fixture" }, wait: false } } });
+    await expect(client.getJob("wrapped")).resolves.toMatchObject({ status: "running", progressPercent: 50 });
+    await client.cancelJob("wrapped");
+    expect(mcp.callTool).toHaveBeenLastCalledWith({ name: "wangp_session", arguments: { action: "cancel_job", arguments: { job_id: "wrapped" } } });
+  });
+
+  it("preserves v1 submission, polling, and cancellation", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [{ name: "wangp_list_models", inputSchema: { type: "object", properties: {} } }] });
+    mcp.callTool.mockImplementation(({ name }) => Promise.resolve(result(name === "wangp_get_job"
+      ? { job_id: "legacy", done: true, result: { success: true, generated_files: ["legacy.png"] } }
+      : { job_id: "legacy" })));
+    const client = new LiveWanGpClient("http://wan-gp.test/mcp");
+
+    await expect(client.generate("fixture", { prompt: "a cat" })).resolves.toEqual({ jobId: "legacy" });
+    await expect(client.getJob("legacy")).resolves.toMatchObject({ status: "completed", outputPaths: ["legacy.png"] });
+    await client.cancelJob("legacy");
+
+    expect(mcp.callTool.mock.calls.map(([call]) => call)).toEqual([
+      { name: "wangp_generate", arguments: { source: { prompt: "a cat", model_type: "fixture" }, wait: false } },
+      { name: "wangp_get_job", arguments: { job_id: "legacy" } },
+      { name: "wangp_cancel_job", arguments: { job_id: "legacy" } },
+    ]);
   });
 
   it("serializes v2 cursor searches so one model cannot invalidate another model's cursor", async () => {
