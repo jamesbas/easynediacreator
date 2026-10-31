@@ -101,6 +101,7 @@ export function parseWanGpStructuredContent(value: unknown) {
 }
 
 const projectedModelDefinitionKeys = [
+  "architecture", "inpaint_support", "inpaint_video_prompt_type", "inpaint_with_image_ref", "image_ref_inpaint", "model_modes",
   "duration_slider", "fps", "fps_slider", "frames_maximum", "frames_minimum", "frames_steps",
   "guidance_max_phases", "guidance_scale_slider", "guidance_slider", "inference_steps_slider",
   "resolutions", "resolutions_categories", "sample_solvers", "scheduler_names", "scheduler_types",

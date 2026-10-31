@@ -2,12 +2,16 @@ import type { ImageEditRequest } from "@/lib/requests";
 import { FACE_SWAP_LORAS, faceSwapPrompt, FACE_SWAP_STEPS } from "@/lib/face-swap-preset";
 import { REFERENCE_LEAD_WITH_SCENE, REFERENCE_SUBJECTS_ONLY } from "../reference-images";
 import { applyLoraSettings, applySamplingSettings, hasExplicitSetting, setDiscoveredSetting } from "../settings-builder";
+import { applyImageMaskSettings } from "../image-mask";
 
-export function buildQwenImageEditSettings(request: ImageEditRequest, defaults: Record<string, unknown>, schema: Record<string, unknown>, modelType: string, sourcePath?: string, referencePaths: string[] = []) {
+export function buildQwenImageEditSettings(request: ImageEditRequest, defaults: Record<string, unknown>, schema: Record<string, unknown>, modelType: string, sourcePath?: string, referencePaths: string[] = [], maskPath?: string) {
   if (Object.keys(request.advanced).length) throw new Error("The selected model does not allow these advanced settings.");
   const settings = { ...defaults };
   setDiscoveredSetting(settings, schema, defaults, modelType, ["prompt", "text_prompt", "instruction"], request.faceSwap ? faceSwapPrompt(request.faceSwapGender) : request.prompt, true);
   setDiscoveredSetting(settings, schema, defaults, modelType, ["negative_prompt"], request.negativePrompt, true);
+  setDiscoveredSetting(settings, schema, defaults, modelType, ["image_mode"], 1);
+  setDiscoveredSetting(settings, schema, defaults, modelType, ["image_mask"], null);
+  setDiscoveredSetting(settings, schema, defaults, modelType, ["image_guide"], null);
   if (sourcePath && referencePaths.length) {
     if (hasExplicitSetting(schema, defaults, ["image_guide"])) {
       setDiscoveredSetting(settings, schema, defaults, modelType, ["image_mode"], 1, true);
@@ -55,6 +59,10 @@ export function buildQwenImageEditSettings(request: ImageEditRequest, defaults: 
     setDiscoveredSetting(settings, schema, defaults, modelType, ["loras_multipliers"], FACE_SWAP_LORAS.map((lora) => `${lora.strength}`).join(" "), true);
   } else {
     applyLoraSettings(settings, schema, defaults, modelType, request.loras);
+  }
+  if (maskPath) {
+    if (!sourcePath) throw new Error("A mask requires a source image.");
+    applyImageMaskSettings(settings, defaults, schema, modelType, sourcePath, maskPath, referencePaths);
   }
   return settings;
 }

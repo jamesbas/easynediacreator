@@ -8,12 +8,12 @@ import type { WanGpClient, WanGpJobSnapshot, WanGpModelSummary } from "./client"
 
 const fakeModels: WanGpModelSummary[] = [
   { modelType: "qwen_image_fixture", name: "Qwen Image", family: "qwen", output: "image", inputs: ["text"] },
-  { modelType: "qwen_image_edit_fixture", name: "Qwen Image Edit", family: "qwen", output: "image", inputs: ["text", "image"] },
+  { modelType: "qwen_image_edit_fixture", name: "Qwen Image 2511 Edit", family: "qwen", output: "image", inputs: ["text", "image"] },
   { modelType: "flux_klein_9b_fixture", name: "Flux.2 Klein 9B", family: "flux", output: "image", inputs: ["text", "image"] },
   { modelType: "krea2_raw_fixture", name: "Krea 2 RAW", family: "krea2", output: "image", inputs: ["text"] },
   { modelType: "krea2_turbo_fixture", name: "Krea 2 Turbo", family: "krea2", output: "image", inputs: ["text"] },
   { modelType: "krea2_raw_edit_fixture", name: "Krea 2 RAW Identity Edit v1.2", family: "krea2", output: "image", inputs: ["text", "image"] },
-  { modelType: "krea2_turbo_edit_fixture", name: "Krea 2 Turbo Identity Edit v1.2", family: "krea2", output: "image", inputs: ["text", "image"] },
+  { modelType: "krea2_turbo_edit_fixture", name: "Krea 2 Turbo Identity Edit v2", family: "krea2", output: "image", inputs: ["text", "image"] },
   { modelType: "fibo2_dev_fixture", name: "Fibo 2.0 Dev", family: "fibo2", output: "image", inputs: ["text", "image"] },
   { modelType: "fibo2_edit_turbo_fixture", name: "Fibo 2.0 Edit Turbo", family: "fibo2", output: "image", inputs: ["text", "image"] },
   { modelType: "ltx2_fixture", name: "LTX-2 Distilled", family: "ltx2", output: "video", inputs: ["text", "image"], finetune: false },
@@ -25,6 +25,13 @@ export class FakeWanGpClient implements WanGpClient {
   private readonly jobs = new Map<string, WanGpJobSnapshot & { createdAt: number; modelType: string; settings: Record<string, unknown> }>();
   private readonly submissions: { modelType: string; settings: Record<string, unknown> }[] = [];
   async ping() { return { connected: true, version: "fake-1.0" }; }
+  async getMaskSupport() { return { supported: true, fake: true }; }
+  async createImageMask(sourcePath: string, keywords: string[]) {
+    if (!keywords.length) throw new Error("Describe the face to mask.");
+    const { width, height } = await sharp(sourcePath).autoOrient().toBuffer({ resolveWithObject: true }).then(({ info }) => info);
+    const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="black"/><ellipse cx="${width / 2}" cy="${height * 0.35}" rx="${width * 0.16}" ry="${height * 0.2}" fill="white"/></svg>`;
+    return sharp(Buffer.from(svg)).png().toBuffer();
+  }
   async listModels(output?: "image" | "video") { return fakeModels.filter((model) => !output || model.output === output); }
   async getModelMetadata(modelType: string) {
     const model = this.requireModel(modelType);
@@ -57,7 +64,7 @@ export class FakeWanGpClient implements WanGpClient {
     const resolutions = model.output === "video" ? [["Landscape 720p", "1280x720"], ["Portrait 720p", "720x1280"]] : [["Square", "1024x1024"], ["Landscape", "1344x768"], ["Portrait", "768x1344"]];
     const sampleSolvers = model.output === "video" ? [["Distilled 8 Steps", "distilled_8_steps"], ["Euler", "euler"], ["HQ", "res2s"]] : [["Euler", "euler"], ["DPM++", "dpm++"], ["Lightning", "lightning"]];
     return {
-      model_def: { resolutions, sample_solvers: sampleSolvers, ...(model.output === "video" ? { duration_slider: { min: 1, max: 20, increment: 1, default: 15 } } : {}) },
+      model_def: { resolutions, sample_solvers: sampleSolvers, ...(model.output === "video" ? { duration_slider: { min: 1, max: 20, increment: 1, default: 15 } } : /edit/.test(modelType) && ["qwen", "krea2"].includes(model.family) ? { inpaint_support: true, inpaint_video_prompt_type: "VAG", model_modes: { choices: [["Masked Denoising", 0], ["LoRA Inpainting", 1]] } } : {}) },
       setting_values: { sample_solver: { choices: sampleSolvers }, scheduler_type: { choices: [["Normal", "normal"], ["Karras", "karras"]] } },
       properties: {
         num_inference_steps: { min: 1, max: 200, step: 1 },

@@ -3,9 +3,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { Agent, fetch as undiciFetch } from "undici";
 import { z } from "zod";
+import fs from "node:fs/promises";
 import { config } from "@/lib/config";
 import { logger } from "@/lib/telemetry";
-import type { WanGpClient, WanGpJobSnapshot } from "./client";
+import type { MaskSupport, WanGpClient, WanGpJobSnapshot } from "./client";
+import { assertPathInsideRoot, isPathInsideRoot } from "@/lib/security/path-policy";
 import { asyncGenerationAllowed, checkpointBasename, checkpointEntries, isCheckpointFile, isCompactV2ModelRecord, isTerminalGenerationResult, loadCheckpointIndex, normalizeV2Metadata, normalizeV2ModelRecord, parseV2TerminalResult, resolveV2OutputPath, waitSchemaAllowsAsync, type CheckpointIndex } from "./api-v2";
 import { availabilitySchema, mergeWanGpModelDefinition, modelListSchema, modelSummarySchema, parseLoraCatalog, parseLoraCatalogResponse, parseWanGpJobSnapshot, parseWanGpStructuredContent, parseWanGpTextContent, record } from "./schemas";
 import { listLocalLoras } from "./local-lora-catalog";
@@ -19,7 +21,7 @@ const allowedTools = new Set([
   "wangp_list_models", "wangp_get_model_metadata", "wangp_get_model_availability", "wangp_get_default_settings",
   "wangp_get_model_schema", "wangp_get_model", "wangp_model", "wangp_generate", "wangp_get_job", "wangp_cancel_job",
   "wangp_list_lora_presets", "wangp_list_loras", "wangp_get_loras",
-  "wangp_models", "wangp_session",
+  "wangp_models", "wangp_session", "wangp_toolbox", "wangp_create_gallery_download",
 ]);
 
 // WanGP answers MCP in plain JSON mode, so a blocking `wangp_generate` sends no
@@ -51,12 +53,75 @@ export class LiveWanGpClient implements WanGpClient {
   private asyncGeneration?: Promise<boolean>;
   private terminalJobs = new Map<string, WanGpJobSnapshot>();
   private v2PaginationTail: Promise<void> = Promise.resolve();
+  private maskSupport?: Promise<MaskSupport>;
   constructor(private readonly endpoint: string, private readonly loraRoot?: string) {}
 
   async ping() {
     const client = await this.connect();
     const server = client.getServerVersion();
     return { connected: true, version: server?.version };
+  }
+  getMaskSupport() {
+    this.maskSupport ??= this.discoverMaskSupport();
+    this.maskSupport.catch(() => { this.maskSupport = undefined; });
+    return this.maskSupport;
+  }
+  private async discoverMaskSupport(): Promise<MaskSupport> {
+    if (!await this.findTool(["wangp_toolbox"])) return { supported: false, fake: false, reason: "This WanGP server does not expose Magic Mask. Update WanGP and restart the app." };
+    const discovery = record(await this.call("wangp_toolbox", {}));
+    const actions = Array.isArray(discovery.actions) ? discovery.actions.map((action) => record(action).name) : Object.keys(record(discovery.actions));
+    if (!actions.includes("create_mask") || !actions.includes("add_to_gallery")) return { supported: false, fake: false, reason: "WanGP must expose create_mask and authorized add_to_gallery actions. Enable the required MCP filesystem access or update WanGP." };
+    for (const [action, required] of [["create_mask", ["media_id", "keywords"]], ["add_to_gallery", ["path"]]] as const) {
+      const contract = record(await this.call("wangp_toolbox", { action, arguments: null }));
+      const properties = record(record(record(contract.action).parameters).properties);
+      if (!required.every((key) => key in properties)) return { supported: false, fake: false, reason: `WanGP advertises an incompatible ${action} contract. Update WanGP and restart the app.` };
+    }
+    return { supported: true, fake: false };
+  }
+  async createImageMask(sourcePath: string, keywords: string[]) {
+    const support = await this.getMaskSupport();
+    if (!support.supported) throw new Error(support.reason);
+    const gallery = record(await this.call("wangp_toolbox", { action: "add_to_gallery", arguments: { path: sourcePath } }));
+    if (gallery.status !== "done" || gallery.error) throw new Error(typeof gallery.error === "string" && gallery.error ? gallery.error : "WanGP could not register the source image for masking.");
+    const ids = z.array(z.string().min(1)).min(1).parse(gallery.media_ids);
+    const generated = record(await this.call("wangp_toolbox", { action: "create_mask", arguments: { media_id: ids[0], keywords } }, config.WANGP_GENERATION_TIMEOUT_MS));
+    if (generated.status !== "done" || generated.error) throw new Error(typeof generated.error === "string" && generated.error ? generated.error : "WanGP did not complete the mask suggestion.");
+    const outputPath = typeof generated.output_file === "string" && (!generated.output_file.startsWith("@") || generated.output_file.startsWith("@outputs"))
+      ? resolveV2OutputPath(generated.output_file, config.WANGP_OUTPUT_ROOT) : undefined;
+    if (outputPath && isPathInsideRoot(outputPath, config.WANGP_OUTPUT_ROOT)) {
+      const safePath = assertPathInsideRoot(outputPath, config.WANGP_OUTPUT_ROOT);
+      if ((await fs.stat(safePath)).size > config.MAX_IMAGE_UPLOAD_MB * 1024 * 1024) throw new Error("The generated mask exceeds the image upload limit.");
+      return fs.readFile(safePath);
+    }
+    const mediaId = z.string().min(1).parse(generated.media_id);
+    const download = record(await (await this.usesApiV2()
+      ? this.call("wangp_session", { action: "create_file_download", arguments: { source: mediaId } })
+      : this.findTool(["wangp_create_gallery_download"]).then((tool) => {
+        if (!tool) throw new Error("WanGP saved the mask outside the shared output root and does not expose authorized HTTP downloads.");
+        return this.call(tool, { media_id: mediaId });
+      })));
+    const url = new URL(z.string().min(1).parse(download.url ?? download.download_url), this.endpoint);
+    if (url.origin !== new URL(this.endpoint).origin || url.username || url.password) throw new Error("WanGP returned an unauthorized mask download URL.");
+    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(config.WANGP_GENERATION_TIMEOUT_MS) });
+    if (!response.ok || !response.body) throw new Error(`Mask download failed (${response.status}).`);
+    const chunks: Buffer[] = [];
+    let length = 0;
+    const reader = response.body.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        length += value.length;
+        if (length > config.MAX_IMAGE_UPLOAD_MB * 1024 * 1024) {
+          await reader.cancel();
+          throw new Error("The generated mask exceeds the image upload limit.");
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks);
   }
   async listModels(output?: "image" | "video") {
     for (const [modelType, status] of this.availability) if (status === "partial") this.availability.delete(modelType);
@@ -293,7 +358,7 @@ export class LiveWanGpClient implements WanGpClient {
       pending = (async () => {
         const definition = record(await this.callModelAction(modelType, "definition"));
         const hidden = Array.isArray(definition.other_declarations) ? definition.other_declarations : [];
-        const properties = await Promise.all(["URLs", "metadata"]
+        const properties = await Promise.all(["URLs", "metadata", "architecture", "inpaint_support", "inpaint_video_prompt_type", "model_modes", "inpaint_with_image_ref", "image_ref_inpaint"]
           .filter((key) => definition[key] === undefined && hidden.includes(key))
           .map(async (property) => {
             const result = record(await this.callModelAction(modelType, "definition", { property }));

@@ -7,7 +7,7 @@ import { logger } from "@/lib/telemetry";
 import { releaseGpuForGeneration } from "./llm-runtime";
 
 type QueueItem = { jobId: string; modelType: string; settings: Record<string, unknown> };
-const state = globalThis as unknown as { easyMediaQueue?: QueueItem[]; easyMediaRunning?: number; easyMediaRecipes?: Map<string, QueueItem> };
+const state = globalThis as unknown as { easyMediaQueue?: QueueItem[]; easyMediaRunning?: number; easyMediaRecipes?: Map<string, QueueItem>; easyMediaMaskRunning?: boolean };
 function queue() { state.easyMediaQueue ??= []; state.easyMediaRunning ??= 0; return state.easyMediaQueue; }
 function errorDetails(error: unknown) { return error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : { value: error }; }
 
@@ -22,6 +22,7 @@ export function enqueueJob(item: QueueItem) {
 }
 
 async function processQueue() {
+  if (state.easyMediaMaskRunning) return;
   if ((state.easyMediaRunning ?? 0) >= config.MAX_ACTIVE_GENERATION_JOBS) return;
   const item = queue().shift();
   if (!item) return;
@@ -43,6 +44,19 @@ async function processQueue() {
     logger.error({ event: "job.failed", jobId: job.id, error: errorDetails(error) }, "Generation failed");
   } finally {
     state.easyMediaRunning = Math.max(0, (state.easyMediaRunning ?? 1) - 1);
+    void processQueue();
+  }
+
+}
+
+export async function runMaskGpuTask<T>(work: () => Promise<T>): Promise<T> {
+  if (state.easyMediaMaskRunning || (state.easyMediaRunning ?? 0) > 0) throw new Error("The GPU is busy. Wait for active generation or mask suggestions to finish, then try again.");
+  state.easyMediaMaskRunning = true;
+  try {
+    await releaseGpuForGeneration({ jobId: `mask-${crypto.randomUUID()}` });
+    return await work();
+  } finally {
+    state.easyMediaMaskRunning = false;
     void processQueue();
   }
 }

@@ -4,7 +4,7 @@ import { ImagePlus, Paintbrush, Sparkles, Trash2, Upload, UserRoundCheck } from 
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { FACE_SWAP_LORAS, faceSwapPrompt, FACE_SWAP_STEPS } from "@/lib/face-swap-preset";
+import { FACE_SWAP_LORAS, faceSwapPrompt, FACE_SWAP_STEPS, KREA_FACE_SWAP_PROMPT, type FaceSwapKind } from "@/lib/face-swap-preset";
 import { CHARACTER_GENDERS, type CharacterGender, type CharacterSummary } from "@/lib/character-prompt";
 import { DEFAULT_NEGATIVE_PROMPT, type ImageEditRequest } from "@/lib/requests";
 import { SHARPEN_UNBLUR_LORA, SHARPEN_UNBLUR_PROMPT } from "@/lib/sharpen-unblur-preset";
@@ -15,11 +15,14 @@ import { EnhancePromptButton } from "./enhance-prompt-button";
 import { FiboPromptHelp } from "./fibo-prompt-help";
 import { InsertCharacterButton } from "./insert-character-button";
 import { LoraSelector, readLoraSelections } from "./lora-selector";
+import { FaceMaskEditor } from "./face-mask-editor";
+import type { MaskSupport } from "@/lib/wan-gp/client";
 
 /** `maxReferenceImages` is the total `image_refs` budget; on Krea 2 the edited frame takes one of those slots. */
-type FormModel = { key: string; logicalKey: string; displayName: string; availability: string; capabilities: string[]; maxReferenceImages?: number; maxReferenceImagesWithSource?: number; lockedGuidance?: number; controls: GenerationControls; loraCatalog: LoraCatalog; defaultLoras: { name: string; strength: number }[] };
+type FormModel = { key: string; logicalKey: string; displayName: string; availability: string; capabilities: string[]; faceSwapKind?: FaceSwapKind; supportsMask?: boolean; maxReferenceImages?: number; maxReferenceImagesWithSource?: number; lockedGuidance?: number; controls: GenerationControls; loraCatalog: LoraCatalog; defaultLoras: { name: string; strength: number }[] };
 type AssetOption = { id: string; filename: string; contentUrl: string };
 type ReferenceFile = { id: string; file: File; preview: string };
+type SourceMask = { preview: string; blob?: Blob; uploadId?: string };
 const MAX_BATCH_SOURCES = 10;
 
 async function uploadImage(file: File) {
@@ -35,6 +38,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
   const router = useRouter();
   const previewUrls = useRef(new Set<string>());
   const uploadedFiles = useRef(new Map<string, string>());
+  const uploadedMasks = useRef(new Map<string, string>());
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const previousPrompt = useRef("");
   const previousSteps = useRef(20);
@@ -53,6 +57,16 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
   const [modelKey, setModelKey] = useState(reusableModel?.key ?? models.find((model) => model.key === defaultModel && model.availability === "available")?.key ?? models.find((model) => model.availability === "available")?.key ?? "");
   const selected = models.find((model) => model.key === modelKey);
   const [faceSwap, setFaceSwap] = useState(Boolean(reusableModel && initialRequest?.faceSwap));
+  const [batchFaceSwap, setBatchFaceSwap] = useState(false);
+  const [masks, setMasks] = useState<Record<string, SourceMask>>(() => {
+    const sourceId = initialRequest?.sourceUploadId ?? initialRequest?.sourceAssetId;
+    return initialRequest?.maskUploadId && sourceId ? { [sourceId]: { uploadId: initialRequest.maskUploadId, preview: `/api/uploads/${initialRequest.maskUploadId}/content` } } : {};
+  });
+  const [maskEditorSource, setMaskEditorSource] = useState("");
+  const [maskSupport, setMaskSupport] = useState<MaskSupport>();
+  const [maskDescription, setMaskDescription] = useState("face");
+  const [suggestingSource, setSuggestingSource] = useState("");
+  const [suggestion, setSuggestion] = useState<{ sourceId: string; preview: string }>();
   const [sharpenUnblur, setSharpenUnblur] = useState(Boolean(reusableModel && initialRequest?.sharpenUnblur));
   const [prompt, setPrompt] = useState(initialRequest?.prompt ?? "");
   const [steps, setSteps] = useState(reusableModel ? initialRequest?.steps ?? reusableModel.controls.steps.defaultValue : selected?.controls.steps.defaultValue ?? 20);
@@ -66,6 +80,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
   const [submitting, setSubmitting] = useState(false);
   const [submissionProgress, setSubmissionProgress] = useState<{ current: number; total: number }>();
   const qwenModel = models.find((model) => model.key === "qwen-image-edit" && model.availability === "available");
+  const faceSwapModels = models.filter((model) => model.faceSwapKind && model.availability === "available");
   const referenceModels = models.filter((model) => model.availability === "available" && model.maxReferenceImages);
   const textToImageModels = models.filter((model) => model.availability === "available" && supportsTextToImage(model));
   const sharpenUnblurAvailable = Boolean(qwenModel?.loraCatalog.loras.some((name) => name.toLocaleLowerCase() === SHARPEN_UNBLUR_LORA.name.toLocaleLowerCase()));
@@ -82,13 +97,18 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
   const batchPreset = faceSwap || sharpenUnblur;
   const sourceCount = sourceFiles.length || (sourceUploadId || sourceAssetId ? 1 : 0);
   const fiboTurbo = selected?.logicalKey === "fibo2-edit" && selected.lockedGuidance === 1;
-  const effectiveGuidance = faceSwap ? 1 : selected?.lockedGuidance ?? accelerationPreset?.settings.guidanceScale ?? guidanceScale;
-  const effectiveSolver = faceSwap ? "lightning" : accelerationPreset?.settings.sampleSolver ?? sampleSolver;
+  const effectiveGuidance = faceSwap && selected?.faceSwapKind === "qwen" ? 1 : selected?.lockedGuidance ?? accelerationPreset?.settings.guidanceScale ?? guidanceScale;
+  const qwenFaceSwap = faceSwap && selected?.faceSwapKind === "qwen";
+  const maskSources = sourceFiles.length ? sourceFiles.map((source, index) => ({ id: source.id, preview: source.preview, label: `Source ${index + 1}: ${source.file.name}` })) : sourceUploadId ? [{ id: sourceUploadId, preview: `/api/uploads/${sourceUploadId}/content`, label: "Source image" }] : sourceAssetId ? [{ id: sourceAssetId, preview: assets.find((asset) => asset.id === sourceAssetId)?.contentUrl ?? `/api/assets/${sourceAssetId}/content`, label: "Source image" }] : [];
+  const activeMaskSource = maskSources.find((source) => source.id === maskEditorSource);
+  const hasMasks = faceSwap && maskSources.some((source) => masks[source.id]);
+  const effectiveSolver = qwenFaceSwap ? "lightning" : accelerationPreset?.settings.sampleSolver ?? sampleSolver;
 
   const selectModel = (nextKey: string) => {
     const next = models.find((model) => model.key === nextKey);
     setModelKey(nextKey);
-    setSteps(next?.controls.steps.defaultValue ?? 20);
+    setSteps(faceSwap && next?.faceSwapKind === "qwen" ? FACE_SWAP_STEPS : next?.controls.steps.defaultValue ?? 20);
+    if (faceSwap && next?.faceSwapKind) setPrompt(next.faceSwapKind === "qwen" ? faceSwapPrompt(faceSwapGender) : KREA_FACE_SWAP_PROMPT);
     setGuidanceScale(next?.controls.guidance?.defaultValue ?? 1);
     setSampleSolver(next?.controls.defaultSolver ?? "");
     setScheduler(next?.controls.defaultScheduler ?? "");
@@ -96,7 +116,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
     setReuseSelections(false);
   };
 
-  const createPreview = (next: File) => {
+  const createPreview = (next: Blob) => {
     const url = URL.createObjectURL(next);
     previewUrls.current.add(url);
     return url;
@@ -206,7 +226,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
 
   const selectFaceSwapGender = (next: CharacterGender) => {
     setFaceSwapGender(next);
-    if (faceSwap) setPrompt(faceSwapPrompt(next));
+    if (qwenFaceSwap) setPrompt(faceSwapPrompt(next));
   };
 
   const selectFaceSwapReference = (option?: { id: string; gender: CharacterGender }) => {
@@ -229,15 +249,17 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
       setSharpenUnblur(false);
       setSkipSource(false);
       setAccelerationPreset(undefined);
-      if (qwenModel) selectModel(qwenModel.key);
-      setSteps(FACE_SWAP_STEPS);
+      const target = selected?.faceSwapKind ? selected : faceSwapModels[0];
+      if (target) selectModel(target.key);
+      setSteps(target?.faceSwapKind === "qwen" ? FACE_SWAP_STEPS : target?.controls.steps.defaultValue ?? 8);
       // Fall back to the first saved reference so a stocked library never forces an upload.
       const preselected = manualReferenceCount ? undefined : characterReferenceOptions[0];
       const gender = preselected?.gender ?? faceSwapGender;
       setFaceSwapReferenceId(preselected?.id ?? "");
       setFaceSwapGender(gender);
-      setPrompt(faceSwapPrompt(gender));
+      setPrompt(target?.faceSwapKind === "krea" ? KREA_FACE_SWAP_PROMPT : faceSwapPrompt(gender));
     } else {
+      setBatchFaceSwap(false);
       limitSourceFilesToOne();
       setPrompt(previousPrompt.current);
       setSteps(previousSteps.current);
@@ -252,6 +274,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
       if (qwenModel) selectModel(qwenModel.key);
       if (faceSwap) {
         setFaceSwap(false);
+        setBatchFaceSwap(false);
         setSteps(previousSteps.current);
       }
       setSkipSource(false);
@@ -282,6 +305,19 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
     return () => urls.forEach((url) => URL.revokeObjectURL(url));
   }, []);
 
+  useEffect(() => {
+    if (!faceSwap) return;
+    const controller = new AbortController();
+    void fetch("/api/masks", { signal: controller.signal }).then(async (response) => {
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Magic Mask discovery failed.");
+      if (!controller.signal.aborted) setMaskSupport(result);
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setMaskSupport({ supported: false, fake: false, reason: failure instanceof Error ? failure.message : "Magic Mask discovery failed." });
+    });
+    return () => controller.abort();
+  }, [faceSwap]);
+
   /** One upload per picked file, so enhancing before submitting does not send it twice. */
   async function cachedUpload(item: ReferenceFile) {
     const cached = uploadedFiles.current.get(item.id);
@@ -289,6 +325,42 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
     const uploadId = await uploadImage(item.file);
     uploadedFiles.current.set(item.id, uploadId);
     return uploadId;
+  }
+
+  async function prepareMask(sourceKey: string, source: { sourceUploadId?: string; sourceAssetId?: string }) {
+    const selection = faceSwap ? masks[sourceKey] : undefined;
+    if (!selection) return undefined;
+    const cached = selection.uploadId ?? uploadedMasks.current.get(selection.preview);
+    if (cached) return cached;
+    if (!selection.blob) throw new Error("The mask could not be found. Edit and save its mask again.");
+    const body = new FormData();
+    body.set("mask", selection.blob, "mask.png");
+    if (source.sourceUploadId) body.set("sourceUploadId", source.sourceUploadId);
+    if (source.sourceAssetId) body.set("sourceAssetId", source.sourceAssetId);
+    const response = await fetch("/api/uploads/mask", { method: "POST", body });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error ?? "The mask could not be uploaded.");
+    const maskId = String(result.upload.id);
+    uploadedMasks.current.set(selection.preview, maskId);
+    return maskId;
+  }
+
+  async function suggestMask(sourceKey: string) {
+    setError("");
+    setSuggestingSource(sourceKey);
+    try {
+      const picked = sourceFiles.find((source) => source.id === sourceKey);
+      const selection = picked ? { sourceUploadId: await cachedUpload(picked) } : sourceUploadId ? { sourceUploadId } : { sourceAssetId };
+      const response = await fetch("/api/masks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...selection, modelKey, description: maskDescription }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "The mask suggestion could not be generated.");
+      setSuggestion({ sourceId: sourceKey, preview: `/api/uploads/${String(result.upload.id)}/content` });
+      setMaskEditorSource(sourceKey);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The mask suggestion could not be generated.");
+    } finally {
+      setSuggestingSource("");
+    }
   }
 
   async function prepareEnhanceImages() {
@@ -311,24 +383,37 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
       setError("Face swap requires exactly one reference image.");
       return;
     }
+    if (hasMasks && !selected?.supportsMask) {
+      setError("This installed model does not advertise masking. Refresh models or choose another eligible model.");
+      return;
+    }
+    // Disabled fieldsets are omitted from FormData, so snapshot before locking the form.
+    const data = new FormData(form);
     setSubmitting(true);
     setSubmissionProgress(undefined);
     let submittedCount = 0;
     try {
-      const submittedSourceUploadIds: Array<string | undefined> = [];
-      if (!skipSource) for (const source of sourceFiles) submittedSourceUploadIds.push(await cachedUpload(source));
-      if (!submittedSourceUploadIds.length) submittedSourceUploadIds.push(skipSource ? undefined : sourceUploadId || undefined);
+      const submittedSources: Array<{ sourceKey: string; sourceUploadId?: string; sourceAssetId?: string; maskUploadId?: string }> = [];
+      if (!skipSource) for (const source of sourceFiles) {
+        const sourceSelection = { sourceUploadId: await cachedUpload(source) };
+        submittedSources.push({ sourceKey: source.id, ...sourceSelection, maskUploadId: await prepareMask(source.id, sourceSelection) });
+      }
+      if (!submittedSources.length) {
+        const sourceSelection = { sourceUploadId: skipSource ? undefined : sourceUploadId || undefined, sourceAssetId: skipSource || sourceUploadId ? undefined : sourceAssetId || undefined };
+        const sourceKey = sourceUploadId || sourceAssetId;
+        submittedSources.push({ sourceKey, ...sourceSelection, maskUploadId: await prepareMask(sourceKey, sourceSelection) });
+      }
       const submittedReferenceUploadIds = [...referenceUploadIds, ...await Promise.all(referenceFiles.map(cachedUpload))];
-      const data = new FormData(form);
       let lastJobId = "";
-      for (const submittedSourceUploadId of submittedSourceUploadIds) {
-        setSubmissionProgress({ current: submittedCount + 1, total: submittedSourceUploadIds.length });
+      for (const submittedSource of submittedSources) {
+        setSubmissionProgress({ current: submittedCount + 1, total: submittedSources.length });
         const response = await fetch("/api/jobs/image-edit", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            sourceUploadId: submittedSourceUploadId,
-            sourceAssetId: skipSource || submittedSourceUploadId ? undefined : sourceAssetId || undefined,
+            sourceUploadId: submittedSource.sourceUploadId,
+            sourceAssetId: submittedSource.sourceAssetId,
+            maskUploadId: submittedSource.maskUploadId,
             referenceUploadIds: submittedReferenceUploadIds,
             referenceAssetIds,
             characterReferenceIds: selectedCharacterReferenceIds,
@@ -363,9 +448,14 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
       setSubmissionProgress(undefined);
     }
   }}>
-    <div className="space-y-6">
+    <fieldset disabled={submitting || Boolean(suggestingSource)} className="contents">
+    <div className="flex gap-2 border-b border-[var(--line)] pb-3 lg:col-span-2" role="tablist" aria-label="Image edit workflow">
+      <button type="button" role="tab" aria-selected={!batchFaceSwap} className={`min-h-11 rounded-md px-4 text-sm font-bold ${!batchFaceSwap ? "bg-[var(--teal)] text-white" : "bg-[var(--surface)]"}`} onClick={() => { setBatchFaceSwap(false); if (batchFaceSwap) setFaceSwapEnabled(false); }}>Edit image</button>
+      <button type="button" role="tab" aria-selected={batchFaceSwap} disabled={!faceSwapModels.length || submitting} className={`min-h-11 rounded-md px-4 text-sm font-bold disabled:opacity-50 ${batchFaceSwap ? "bg-[var(--teal)] text-white" : "bg-[var(--surface)]"}`} onClick={() => { if (!faceSwap) setFaceSwapEnabled(true); setBatchFaceSwap(true); }}>Batch face swap</button>
+    </div>
+    <div className="min-w-0 space-y-6">
       <section className="border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-7">
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div><h2 className="text-sm font-bold">Source {batchPreset ? "images" : "image"}</h2>{batchPreset && <p className="mt-1 text-xs leading-5 text-[var(--muted)]">Each source becomes a separate job with these preset settings.</p>}</div>
           <div className="flex shrink-0 items-center gap-4">
             {batchPreset && <span className="text-xs font-bold text-[var(--muted)]">{sourceCount}/{MAX_BATCH_SOURCES}</span>}
@@ -387,6 +477,22 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
           {assets.length > 0 && <label className="mt-4 block text-sm font-bold">Or choose an output<select value={sourceAssetId} onChange={(event) => { setSourceAssetId(event.target.value); if (event.target.value) { clearSourceFiles(); setSourceUploadId(""); } }} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 font-normal"><option value="">Select an image...</option>{assets.map((asset) => <option key={asset.id} value={asset.id}>{asset.filename}</option>)}</select></label>}
         </>}
       </section>
+
+      {faceSwap && sourceCount > 0 && <section className="border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-7">
+        <h2 className="text-sm font-bold">Target face masks</h2>
+        <p className="mt-1 text-xs leading-5 text-[var(--muted)]">Optional: select the original face or head to replace. Each source has its own mask. Unmasked images use the normal face-swap recipe.</p>
+        {!selected?.supportsMask && <p role="alert" className="mt-3 text-xs font-bold text-[var(--accent)]">The installed model does not advertise image masking. Refresh models or update WanGP to enable it.</p>}
+        <label className="mt-4 block text-xs font-bold">Face to auto-mask<input value={maskDescription} maxLength={500} onChange={(event) => setMaskDescription(event.target.value)} placeholder="For example: the face of the woman on the left" className="mt-2 min-h-11 w-full rounded-md border border-[var(--line)] bg-white px-3 text-sm font-normal" /></label>
+        <p className="mt-2 text-xs leading-5 text-[var(--muted)]">Automatic masks are suggestions: they can select the wrong face or multiple faces. Review and save each one. WanGP may download SAM3 weights on first use.</p>
+        {maskSupport?.fake && <p className="mt-2 text-xs font-bold text-[var(--accent)]">Fake mode: suggestions are illustrative fixture masks, not real face detections.</p>}
+        {maskSupport?.reason && <p role="status" className="mt-2 text-xs text-[var(--accent)]">{maskSupport.reason}</p>}
+        {suggestingSource && <p role="status" className="mt-2 text-sm font-bold">Generating mask suggestion...</p>}
+        <div className="mt-4 space-y-3">{maskSources.map((source) => <div key={source.id} className="flex flex-wrap items-center gap-3 border border-[var(--line)] bg-white p-3">
+          <span className="relative size-16 shrink-0 overflow-hidden"><Image src={source.preview} alt="" fill sizes="64px" className="object-contain" unoptimized /></span>
+          <div className="min-w-0 flex-1"><p className="truncate text-xs font-bold">{source.label}</p><p className="mt-1 text-xs text-[var(--muted)]">{masks[source.id] ? "Mask saved" : "No mask"}</p></div>
+          <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto"><button type="button" aria-label={`Suggest mask for ${source.label}`} disabled={!selected?.supportsMask || !maskSupport?.supported || !maskDescription.trim() || submitting} onClick={() => { void suggestMask(source.id); }} className="min-h-11 rounded-md border border-[var(--line)] px-3 text-xs font-bold disabled:opacity-50">Suggest mask</button><button type="button" aria-label={`Edit mask for ${source.label}`} disabled={!selected?.supportsMask || submitting} onClick={() => { setSuggestion(undefined); setMaskEditorSource(source.id); }} className="min-h-11 rounded-md border border-[var(--line)] px-3 text-xs font-bold disabled:opacity-50">{masks[source.id] ? "Edit mask" : "Paint mask"}</button></div>
+        </div>)}</div>
+      </section>}
 
       <section className="border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-7">
         <div className="flex items-start justify-between gap-4"><div><h2 className="text-sm font-bold">Reference images</h2><p className="mt-1 text-xs leading-5 text-[var(--muted)]">{faceSwap ? "Face swap uses exactly one reference: the face to bring in." : "People or objects the model should carry into the edited image."}</p></div><span className="shrink-0 text-xs font-bold text-[var(--muted)]">{referenceCount}/{faceSwap ? 1 : referenceLimit || fallbackReferenceLimit}</span></div>
@@ -430,12 +536,12 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
       </section>
     </div>
 
-    <aside className="space-y-5 border border-[var(--line)] bg-[var(--surface)] p-5">
+    <aside className="min-w-0 space-y-5 border border-[var(--line)] bg-[var(--surface)] p-5">
       <div className="space-y-4 border-b border-[var(--line)] pb-5">
-        <label className={`flex items-center justify-between gap-3 ${qwenModel ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
-          <span><span className="flex items-center gap-2 text-sm font-bold"><UserRoundCheck size={17} />Face swap</span><span className="mt-1 block text-xs leading-5 text-[var(--muted)]">Apply the Qwen face-swap preset.</span></span>
+        <label className={`flex items-center justify-between gap-3 ${faceSwapModels.length ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
+          <span><span className="flex items-center gap-2 text-sm font-bold"><UserRoundCheck size={17} />Face swap</span><span className="mt-1 block text-xs leading-5 text-[var(--muted)]">Qwen 2511 preset or Krea Identity Edit v2.</span></span>
           <span className="relative h-6 w-11 shrink-0">
-            <input type="checkbox" className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed" role="switch" checked={faceSwap} disabled={!qwenModel} onChange={(event) => setFaceSwapEnabled(event.target.checked)} />
+            <input type="checkbox" className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed" role="switch" checked={faceSwap} disabled={!faceSwapModels.length || batchFaceSwap} onChange={(event) => setFaceSwapEnabled(event.target.checked)} />
             <span aria-hidden="true" className="absolute inset-0 rounded-full bg-[#aeb5af] transition-colors after:absolute after:left-1 after:top-1 after:size-4 after:rounded-full after:bg-white after:transition-transform peer-checked:bg-[var(--teal)] peer-checked:after:translate-x-5 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--teal)]" />
           </span>
         </label>
@@ -447,19 +553,33 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
           </span>
         </label>
       </div>
-      <label className="block text-sm font-bold">Model<select value={modelKey} disabled={faceSwap || sharpenUnblur} onChange={(event) => selectModel(event.target.value)} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]"><option value="" disabled>No model available</option>{models.map((model) => <option key={model.key} value={model.key} disabled={model.availability !== "available" || (referenceCount > 0 && !model.maxReferenceImages) || (skipSource && !supportsTextToImage(model))}>{model.displayName}</option>)}</select></label>
+      <label className="block text-sm font-bold">Model<select value={modelKey} disabled={sharpenUnblur || submitting} onChange={(event) => selectModel(event.target.value)} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]"><option value="" disabled>No model available</option>{models.map((model) => <option key={model.key} value={model.key} disabled={model.availability !== "available" || (faceSwap && !model.faceSwapKind) || (referenceCount > 0 && !model.maxReferenceImages) || (skipSource && !supportsTextToImage(model))}>{model.displayName}</option>)}</select></label>
       {referenceCount > 0 && !selected?.maxReferenceImages && <p className="-mt-3 text-[0.68rem] leading-4 text-[var(--accent)]">This model ignores reference images. Remove them or choose a reference-capable model.</p>}
       <label className="block text-sm font-bold">Resolution<select name="resolution" key={modelKey} defaultValue={reuseSelections ? initialRequest?.resolution ?? selected?.controls.defaultResolution : selected?.controls.defaultResolution} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3">{(selected?.controls.resolutions ?? [{ label: "1024x1024", value: "1024x1024" }]).map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>
       <label className="block text-sm font-bold">Steps<input name="steps" type="number" min={selected?.controls.steps.min ?? 1} max={selected?.controls.steps.max ?? 200} step={selected?.controls.steps.step ?? 1} value={accelerationPreset?.settings.numInferenceSteps ?? steps} disabled={faceSwap || accelerationPreset?.settings.numInferenceSteps !== undefined} onChange={(event) => setSteps(Number(event.target.value))} required className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" /></label>
       {selected?.controls.guidance && <label className="block text-sm font-bold">Guidance (CFG)<input name="guidanceScale" type="number" min={selected.controls.guidance.min} max={selected.controls.guidance.max} step={selected.controls.guidance.step} value={effectiveGuidance} disabled={faceSwap || selected.lockedGuidance !== undefined || accelerationPreset?.settings.guidanceScale !== undefined} onChange={(event) => setGuidanceScale(Number(event.target.value))} required className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" /></label>}
-      {faceSwap ? <div className="border-t border-[var(--line)] pt-4"><label className="block text-sm font-bold">Face to swap in<select value={faceSwapGender} onChange={(event) => selectFaceSwapGender(event.target.value as CharacterGender)} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3">{CHARACTER_GENDERS.map((choice) => <option key={choice} value={choice}>{choice === "female" ? "Woman" : "Man"}</option>)}</select></label><p className="mt-2 text-[0.68rem] leading-4 text-[var(--muted)]">Sets the subject wording in the head-swap prompt.</p><p className="mt-4 text-sm font-bold">Face-swap LoRAs</p><div className="mt-3 space-y-2">{FACE_SWAP_LORAS.map((lora) => <div key={lora.name} className="grid grid-cols-[minmax(0,1fr)_42px] gap-2 text-xs"><span className="truncate" title={lora.name}>{lora.name.split("/").at(-1)}</span><strong className="text-right">{lora.strength}</strong></div>)}</div></div> : sharpenUnblur ? <div className="border-t border-[var(--line)] pt-4"><p className="text-sm font-bold">Sharpen and Unblur LoRA</p><div className="mt-3 grid grid-cols-[minmax(0,1fr)_42px] gap-2 text-xs"><span className="truncate" title={SHARPEN_UNBLUR_LORA.name}>{SHARPEN_UNBLUR_LORA.name}</span><strong className="text-right">{SHARPEN_UNBLUR_LORA.strength}</strong></div><p className="mt-2 text-[0.68rem] leading-4 text-[var(--muted)]">Other LoRAs are disabled for this preset.</p></div> : <LoraSelector key={modelKey} catalog={selected?.loraCatalog ?? { supported: false, loras: [], reason: "Select a model first." }} initialLoras={reuseSelections ? initialRequest?.loras : selected?.defaultLoras} initialPresetId={reuseSelections ? initialRequest?.loraPresetId : undefined} onPresetChange={(next) => { if (next) { previousAccelerationValues.current = { steps, guidance: guidanceScale }; setAccelerationPreset(next); } else { setAccelerationPreset(undefined); setSteps(previousAccelerationValues.current.steps); setGuidanceScale(previousAccelerationValues.current.guidance); } }} />}
+      {faceSwap ? qwenFaceSwap ? <div className="border-t border-[var(--line)] pt-4"><label className="block text-sm font-bold">Face to swap in<select value={faceSwapGender} onChange={(event) => selectFaceSwapGender(event.target.value as CharacterGender)} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3">{CHARACTER_GENDERS.map((choice) => <option key={choice} value={choice}>{choice === "female" ? "Woman" : "Man"}</option>)}</select></label><p className="mt-2 text-[0.68rem] leading-4 text-[var(--muted)]">Sets the subject wording in the head-swap prompt.</p><p className="mt-4 text-sm font-bold">Face-swap LoRAs</p><div className="mt-3 space-y-2">{FACE_SWAP_LORAS.map((lora) => <div key={lora.name} className="grid grid-cols-[minmax(0,1fr)_42px] gap-2 text-xs"><span className="truncate" title={lora.name}>{lora.name.split("/").at(-1)}</span><strong className="text-right">{lora.strength}</strong></div>)}</div></div> : <p className="border-t border-[var(--line)] pt-4 text-xs leading-5 text-[var(--muted)]">Krea uses its built-in Identity Edit v2 component. No additional LoRAs or acceleration presets are applied.</p> : sharpenUnblur ? <div className="border-t border-[var(--line)] pt-4"><p className="text-sm font-bold">Sharpen and Unblur LoRA</p><div className="mt-3 grid grid-cols-[minmax(0,1fr)_42px] gap-2 text-xs"><span className="truncate" title={SHARPEN_UNBLUR_LORA.name}>{SHARPEN_UNBLUR_LORA.name}</span><strong className="text-right">{SHARPEN_UNBLUR_LORA.strength}</strong></div><p className="mt-2 text-[0.68rem] leading-4 text-[var(--muted)]">Other LoRAs are disabled for this preset.</p></div> : <LoraSelector key={modelKey} catalog={selected?.loraCatalog ?? { supported: false, loras: [], reason: "Select a model first." }} initialLoras={reuseSelections ? initialRequest?.loras : selected?.defaultLoras} initialPresetId={reuseSelections ? initialRequest?.loraPresetId : undefined} onPresetChange={(next) => { if (next) { previousAccelerationValues.current = { steps, guidance: guidanceScale }; setAccelerationPreset(next); } else { setAccelerationPreset(undefined); setSteps(previousAccelerationValues.current.steps); setGuidanceScale(previousAccelerationValues.current.guidance); } }} />}
       <details className="border-t border-[var(--line)] pt-4"><summary className="cursor-pointer text-sm font-bold">Advanced</summary><div className="mt-4 space-y-4">
-        {selected?.controls.solvers.length ? <label className="block text-sm font-bold">Solver<select className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" value={effectiveSolver} disabled={faceSwap || accelerationPreset?.settings.sampleSolver !== undefined} onChange={(event) => setSampleSolver(event.target.value)}><option value="">Model default</option>{faceSwap && !selected.controls.solvers.some((choice) => choice.value === "lightning") && <option value="lightning">Lightning</option>}{selected.controls.solvers.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label> : null}
+        {selected?.controls.solvers.length ? <label className="block text-sm font-bold">Solver<select className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" value={effectiveSolver} disabled={qwenFaceSwap || accelerationPreset?.settings.sampleSolver !== undefined} onChange={(event) => setSampleSolver(event.target.value)}><option value="">Model default</option>{qwenFaceSwap && !selected.controls.solvers.some((choice) => choice.value === "lightning") && <option value="lightning">Lightning</option>}{selected.controls.solvers.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label> : null}
         {selected?.controls.schedulers.length ? <label className="block text-sm font-bold">Scheduler<select className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3" value={scheduler} onChange={(event) => setScheduler(event.target.value)}><option value="">Model default</option>{selected.controls.schedulers.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label> : null}
         <label className="block text-sm font-bold">Seed<input name="seed" type="number" min="0" max="2147483647" placeholder="Random" defaultValue={initialRequest?.seed} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3" /></label>
       </div></details>
-      <button disabled={submitting || !modelKey || (!skipSource && !sourceCount) || (faceSwap && referenceCount !== 1)} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-[var(--accent)] px-5 font-bold text-white disabled:opacity-50"><Paintbrush size={18} />{submitting ? submissionProgress && submissionProgress.total > 1 ? `Submitting ${submissionProgress.current} of ${submissionProgress.total}...` : "Submitting..." : faceSwap ? sourceCount > 1 ? `Start ${sourceCount} face swaps` : "Swap face" : sharpenUnblur ? sourceCount > 1 ? `Sharpen ${sourceCount} images` : "Sharpen image" : skipSource ? "Generate image" : "Edit image"}</button>
+      <button disabled={submitting || !modelKey || (!skipSource && !sourceCount) || (faceSwap && referenceCount !== 1) || (hasMasks && !selected?.supportsMask)} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-[var(--accent)] px-5 font-bold text-white disabled:opacity-50"><Paintbrush size={18} />{submitting ? submissionProgress && submissionProgress.total > 1 ? `Submitting ${submissionProgress.current} of ${submissionProgress.total}...` : "Submitting..." : faceSwap ? sourceCount > 1 ? `Start ${sourceCount} face swaps` : "Swap face" : sharpenUnblur ? sourceCount > 1 ? `Sharpen ${sourceCount} images` : "Sharpen image" : skipSource ? "Generate image" : "Edit image"}</button>
       <p className="flex gap-2 text-xs leading-5 text-[var(--muted)]"><Upload size={15} className="mt-0.5 shrink-0" />Images remain local and are sent to your configured WanGP server.</p>
     </aside>
+    {activeMaskSource && <FaceMaskEditor key={activeMaskSource.id} sourceUrl={activeMaskSource.preview} initialMaskUrl={suggestion?.sourceId === activeMaskSource.id ? suggestion.preview : masks[activeMaskSource.id]?.preview} suggestion={suggestion?.sourceId === activeMaskSource.id} onClose={() => { setMaskEditorSource(""); setSuggestion(undefined); }} onSave={(blob) => {
+      const old = masks[activeMaskSource.id];
+      if (old?.blob) { URL.revokeObjectURL(old.preview); previewUrls.current.delete(old.preview); }
+      setMasks((current) => ({ ...current, [activeMaskSource.id]: { blob, preview: createPreview(blob) } }));
+      setMaskEditorSource("");
+      setSuggestion(undefined);
+    }} onRemove={() => {
+      const old = masks[activeMaskSource.id];
+      if (old?.blob) { URL.revokeObjectURL(old.preview); previewUrls.current.delete(old.preview); }
+      setMasks((current) => { const next = { ...current }; delete next[activeMaskSource.id]; return next; });
+      setMaskEditorSource("");
+      setSuggestion(undefined);
+    }} />}
+    </fieldset>
   </form>;
 }

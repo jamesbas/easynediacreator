@@ -71,6 +71,53 @@ describe("LiveWanGpClient", () => {
     expect(mcp.callTool).toHaveBeenCalledWith({ name: "wangp_list_models", arguments: { main_output: "image", include_availability: true } });
   });
 
+  it("preserves native mask declarations from full and hidden model definitions", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+    ] });
+    mcp.callTool.mockImplementation(({ arguments: args }) => Promise.resolve(result(args.arguments?.property
+      ? { [args.arguments.property]: args.arguments.property === "inpaint_video_prompt_type" ? "VAG" : true }
+      : { architecture: "qwen_image_edit_plus2_20B", other_declarations: ["inpaint_support", "inpaint_video_prompt_type"] })));
+    const schema = await new LiveWanGpClient("http://wan-gp.test/mcp").getModelSchema("variant");
+    expect(schema.model_def).toMatchObject({ architecture: "qwen_image_edit_plus2_20B", inpaint_support: true, inpaint_video_prompt_type: "VAG" });
+  });
+
+  it("reports missing Magic Mask tools without claiming support", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [] });
+    expect(await new LiveWanGpClient("http://wan-gp.test/mcp").getMaskSupport()).toMatchObject({ supported: false, fake: false });
+    expect(mcp.callTool).not.toHaveBeenCalled();
+  });
+
+  function maskTools(output: { status: string; output_file?: string; media_id?: string; error?: string }, downloadUrl = "http://wan-gp.test/mask-download") {
+    mcp.listTools.mockResolvedValue({ tools: ["wangp_toolbox", "wangp_models", "wangp_model", "wangp_session"].map((name) => ({ name, inputSchema: { type: "object", properties: {} } })) });
+    mcp.callTool.mockImplementation(({ name, arguments: args }) => {
+      if (name === "wangp_session") return Promise.resolve(result({ url: downloadUrl }));
+      if (!args.action) return Promise.resolve(result({ actions: [{ name: "create_mask" }, { name: "add_to_gallery" }] }));
+      if (args.arguments === null) return Promise.resolve(result({ action: { parameters: { properties: args.action === "create_mask" ? { media_id: {}, keywords: {} } : { path: {} } } } }));
+      if (args.action === "add_to_gallery") return Promise.resolve(result({ status: "done", media_ids: ["source-id"], error: "" }));
+      return Promise.resolve(result(output));
+    });
+  }
+
+  it("discovers exact mask contracts and downloads agent-workspace masks only from the MCP origin", async () => {
+    maskTools({ status: "done", output_file: "@documents/face_mask.png", media_id: "mask-id", error: "" });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(Buffer.from("mask bytes")));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      expect(await new LiveWanGpClient("http://wan-gp.test/mcp").createImageMask("C:\\source.png", ["woman's face"])).toEqual(Buffer.from("mask bytes"));
+      expect(mcp.callTool).toHaveBeenCalledWith({ name: "wangp_toolbox", arguments: { action: "create_mask", arguments: { media_id: "source-id", keywords: ["woman's face"] } } }, undefined, expect.objectContaining({ timeout: config.WANGP_GENERATION_TIMEOUT_MS }));
+      expect(mcp.callTool).toHaveBeenCalledWith({ name: "wangp_session", arguments: { action: "create_file_download", arguments: { source: "mask-id" } } });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("rejects cross-origin download URLs and explicit masking errors", async () => {
+    maskTools({ status: "done", output_file: "@documents/face_mask.png", media_id: "mask-id" }, "http://another-host.test/private");
+    await expect(new LiveWanGpClient("http://wan-gp.test/mcp").createImageMask("C:\\source.png", ["face"])).rejects.toThrow(/unauthorized/);
+    maskTools({ status: "error", error: "SAM3 weights unavailable" });
+    await expect(new LiveWanGpClient("http://wan-gp.test/mcp").createImageMask("C:\\source.png", ["face"])).rejects.toThrow("SAM3 weights unavailable");
+  });
+
   it("merges controls from the current full model definition", async () => {
     mcp.listTools.mockResolvedValue({ tools: [
       { name: "wangp_get_model_schema", inputSchema: { type: "object", properties: { model_type: {} } } },

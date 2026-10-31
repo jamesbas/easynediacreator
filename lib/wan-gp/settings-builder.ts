@@ -11,6 +11,7 @@ function explicitKeys(schema: Record<string, unknown>, defaults: Record<string, 
   const metadata = schema.metadata && typeof schema.metadata === "object" && !Array.isArray(schema.metadata) ? schema.metadata as Record<string, unknown> : {};
   const modelDefinition = schema.model_def && typeof schema.model_def === "object" && !Array.isArray(schema.model_def) ? schema.model_def as Record<string, unknown> : {};
   if (Array.isArray(modelDefinition.sample_solvers)) keys.add("sample_solver");
+  if (modelDefinition.model_modes) keys.add("model_mode");
   for (const settingValues of [schema.setting_values, metadata.setting_values]) {
     if (settingValues && typeof settingValues === "object" && !Array.isArray(settingValues)) Object.keys(settingValues).forEach((key) => keys.add(key));
   }
@@ -19,6 +20,10 @@ function explicitKeys(schema: Record<string, unknown>, defaults: Record<string, 
 
 function knownKeys(schema: Record<string, unknown>, defaults: Record<string, unknown>) {
   const keys = explicitKeys(schema, defaults);
+  const modelDefinition = schema.model_def && typeof schema.model_def === "object" && !Array.isArray(schema.model_def) ? schema.model_def as Record<string, unknown> : {};
+  if (modelDefinition.inpaint_support === true) {
+    for (const key of ["image_mode", "image_guide", "image_mask", "masking_strength", "denoising_strength", "mask_expand"]) keys.add(key);
+  }
   const metadata = schema.metadata && typeof schema.metadata === "object" && !Array.isArray(schema.metadata) ? schema.metadata as Record<string, unknown> : {};
   const mediaInputs = metadata.media_inputs && typeof metadata.media_inputs === "object" && !Array.isArray(metadata.media_inputs) ? metadata.media_inputs as Record<string, unknown> : {};
   const imageInputs = mediaInputs.image && typeof mediaInputs.image === "object" && !Array.isArray(mediaInputs.image) ? mediaInputs.image as Record<string, unknown> : {};

@@ -11,7 +11,11 @@ Powered by WanGP by DeepBeepMeep.
 - Control image-generation Guidance (CFG); Qwen Lightning/distilled recipes enforce CFG 1.
 - Edit a source image with compatible Qwen Image Edit, Flux.2 Klein, or Krea 2 Identity Edit checkpoints.
 - Add separate reference images to Qwen edits.
-- Apply the Qwen face-swap preset with its prompt, Lightning accelerator, face LoRA, strengths, and inference settings configured automatically.
+- Apply the Qwen 2511 face-swap preset with its prompt, Lightning accelerator, face LoRA, strengths, and inference settings configured automatically.
+- Swap faces with Krea 2 Turbo Identity Edit v2 using one identity reference and no additional selected LoRAs.
+- Use the Edit Image **Batch face swap** tab for up to 10 source images with shared identity settings.
+- Paint independent target-face masks with brush, erase, zoom, undo, and clear controls, including masks on single-image swaps and reused image outputs.
+- Generate optional SAM3 Magic Mask suggestions from a description, then review, correct, and save each suggestion before use.
 - Apply the exclusive Qwen Sharpen and Unblur preset using `Qwen-Image-Edit-Unblur-Upscale_20.safetensors` at strength 1.
 - Batch Face Swap or Sharpen and Unblur across up to 10 uploaded source images, creating one job per source with shared preset settings.
 - Generate videos with any locally available WanGP video model, using text and optional start/end images according to each model's capabilities.
@@ -34,6 +38,22 @@ Powered by WanGP by DeepBeepMeep.
 - `ffmpeg` only for fake development video fixtures
 
 No database or Python application backend is required.
+
+### Face-swap batches and masks
+
+In **Edit Image**, enable **Face swap** for a single image or choose **Batch face swap** for multiple uploaded sources. Only Qwen Image Edit 2511 and Krea 2 Turbo Identity Edit v2 checkpoints are eligible. Other models, including Fibo, remain available for ordinary editing.
+
+Choose exactly one identity reference, from an upload, an existing output, or a saved character. Qwen keeps the existing four-step recipe. Krea uses its built-in Identity Edit v2 component; do not remove that component when using the "no additional LoRAs" workflow.
+
+Under **Target face masks**, choose **Paint mask** for each source. Paint the original face/head, not the reference face. The red overlay marks the replacement area. Save the mask to use it, or remove it to return to an unmasked swap. Masks belong to their exact source image and are retained in session-only job settings for reuse and retry.
+
+For automatic selection, describe the face under **Face to auto-mask**, then choose **Suggest mask** on a source. Inspect the result, correct it with the brush/eraser if needed, and choose **Save mask**. Closing the editor discards an unconfirmed suggestion. Descriptions may select multiple faces or the wrong subject. Fake mode provides an explicitly labeled illustrative mask, not real detection.
+
+Masking requires an advertised WanGP image inpainting contract. Automatic suggestions also require the MCP `wangp_toolbox` actions `create_mask` and `add_to_gallery` with authorized access to the source files. WanGP may download SAM3 weights on first use. Suggestions require an idle generation GPU; wait for active jobs before requesting one. If masks live in a separate WanGP agent workspace, authorized HTTP Gallery downloads are used rather than arbitrary local file reads.
+
+Batching creates separate jobs and does not speed up GPU inference. Native inpainting does not guarantee pixel-identical output outside the selected area. Existing Qwen Lightning/head-swap settings with masks still need a live likeness/quality smoke test on your GPU. Restart Easy Media Generator after updating the code or WanGP tool contracts.
+
+See [the implementation design](docs/face-swap-design.md) for model mapping, validation, and limitations.
 
 ## Local Development
 

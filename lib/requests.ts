@@ -60,6 +60,7 @@ export const imageEditRequestSchema = baseGenerationSchema.extend({
   ...referenceSelectionFields,
   sourceUploadId: z.string().uuid().optional(),
   sourceAssetId: z.string().uuid().optional(),
+  maskUploadId: z.string().uuid().optional(),
   faceSwap: z.boolean().default(false),
   /** Picks the subject noun in the face-swap prompt; taken from the saved character when one is chosen. */
   faceSwapGender: z.enum(CHARACTER_GENDERS).optional(),
@@ -72,12 +73,14 @@ export const imageEditRequestSchema = baseGenerationSchema.extend({
   if (value.sourceUploadId && value.sourceAssetId) context.addIssue({ code: "custom", message: "Choose only one source image." });
   const hasSource = Boolean(value.sourceUploadId ?? value.sourceAssetId);
   if (!hasSource && value.faceSwap) context.addIssue({ code: "custom", path: ["faceSwap"], message: "Face swap requires a source image." });
+  if (value.maskUploadId && (!hasSource || !value.faceSwap)) context.addIssue({ code: "custom", path: ["maskUploadId"], message: "A face-swap mask requires a source image and Face swap enabled." });
   if (!hasSource && value.sharpenUnblur) context.addIssue({ code: "custom", path: ["sharpenUnblur"], message: "Sharpen and Unblur requires a source image." });
   const referenceCount = countReferences(value);
   if (referenceCount > 8) context.addIssue({ code: "custom", path: ["referenceUploadIds"], message: "Choose no more than 8 reference images." });
-  if (value.faceSwap && logicalModelKey(value.modelKey) !== "qwen-image-edit") context.addIssue({ code: "custom", path: ["modelKey"], message: "Face swap requires Qwen Image Edit." });
+  if (value.faceSwap && !["qwen-image-edit", "krea-2-edit"].includes(logicalModelKey(value.modelKey))) context.addIssue({ code: "custom", path: ["modelKey"], message: "Face swap requires Qwen 2511 Edit or Krea Turbo Identity Edit v2." });
   if (value.faceSwap && referenceCount !== 1) context.addIssue({ code: "custom", path: ["referenceUploadIds"], message: "Face swap requires exactly one reference image." });
   if (value.faceSwap && value.loras.length) context.addIssue({ code: "custom", path: ["loras"], message: "Face swap manages its required LoRAs automatically." });
+  if (value.faceSwap && value.loraPresetId) context.addIssue({ code: "custom", path: ["loraPresetId"], message: "Face swap cannot be combined with an acceleration preset." });
   if (value.sharpenUnblur && logicalModelKey(value.modelKey) !== "qwen-image-edit") context.addIssue({ code: "custom", path: ["modelKey"], message: "Sharpen and Unblur requires Qwen Image Edit." });
   if (value.sharpenUnblur && value.faceSwap) context.addIssue({ code: "custom", path: ["sharpenUnblur"], message: "Choose either Face Swap or Sharpen and Unblur, not both." });
   if (value.sharpenUnblur && value.loras.length) context.addIssue({ code: "custom", path: ["loras"], message: "Sharpen and Unblur cannot be combined with other LoRAs." });
