@@ -4,6 +4,8 @@ import { ImagePlus, Plus, Save, Trash2, UserRoundPlus } from "lucide-react";
 import Image from "next/image";
 import { useState } from "react";
 import { CHARACTER_GENDERS, MAX_CHARACTERS, MAX_CHARACTER_NAME_LENGTH, MAX_CHARACTER_REFERENCES, type CharacterGender, type CharacterSummary } from "@/lib/character-prompt";
+import type { LinkedLora } from "@/lib/location-prompt";
+import { cleanLinkedLoras, LinkedLoraEditor } from "./linked-lora-editor";
 
 const GENDER_LABELS: Record<CharacterGender, string> = { female: "Female", male: "Male" };
 
@@ -56,6 +58,7 @@ function CharacterCard({ character, busy, send }: { character: CharacterSummary;
   const [name, setName] = useState(character.name);
   const [prompt, setPrompt] = useState(character.prompt);
   const [gender, setGender] = useState<CharacterGender>(character.gender);
+  const [loras, setLoras] = useState<LinkedLora[]>(character.loras);
   const full = character.references.length >= MAX_CHARACTER_REFERENCES;
 
   const upload = (file: File) => {
@@ -68,7 +71,8 @@ function CharacterCard({ character, busy, send }: { character: CharacterSummary;
   return <section className="border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-6">
     <form onSubmit={async (event) => {
       event.preventDefault();
-      await send(fetch(`/api/settings/characters/${character.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name.trim(), prompt, gender }) }), "Character saved.");
+      const saved = cleanLinkedLoras(loras);
+      if (await send(fetch(`/api/settings/characters/${character.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name.trim(), prompt, gender, loras: saved }) }), "Character saved.")) setLoras(saved);
     }}>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <label className="min-w-56 flex-1 text-sm font-bold">Character name
@@ -84,6 +88,9 @@ function CharacterCard({ character, busy, send }: { character: CharacterSummary;
       </label>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
         <span className="text-xs text-[var(--muted)]">{prompt.length.toLocaleString()} / 4,000</span>
+      </div>
+      <LinkedLoraEditor loras={loras} onChange={setLoras} noun="character" />
+      <div className="mt-5 flex justify-end">
         <button type="submit" disabled={busy} className="inline-flex min-h-11 items-center gap-2 rounded-md bg-[var(--teal)] px-4 text-sm font-bold text-white disabled:opacity-60"><Save size={16} />Save character</button>
       </div>
     </form>

@@ -6,8 +6,10 @@ import { ModelVisibilityControl } from "@/components/settings/model-visibility-c
 import { ModelSelectionControl } from "@/components/settings/model-selection-control";
 import { DefaultLoraSetting } from "@/components/settings/default-lora-setting";
 import { CharacterLibrary } from "@/components/settings/character-library";
+import { LoraSuggestions } from "@/components/settings/linked-lora-editor";
+import { LocationLibrary } from "@/components/settings/location-library";
 import { config } from "@/lib/config";
-import { characterSummaries, getAppPreferences } from "@/lib/runtime/app-preferences";
+import { characterSummaries, getAppPreferences, locationSummaries } from "@/lib/runtime/app-preferences";
 import { getModels } from "@/lib/runtime/model-cache";
 import { isPromptEnhancerConfigured } from "@/lib/prompt-enhancer/lm-studio";
 import { getWanGpClient } from "@/lib/wan-gp";
@@ -45,7 +47,11 @@ export default async function SettingsPage() {
         <StatusCell label="LM Studio" value={config.LM_STUDIO_BASE_URL ?? "Set LM_STUDIO_BASE_URL"} />
       </CollapsibleSection>
       <CollapsibleSection title="Characters" meta={`${preferences.characters.length} saved`} description="Save a prompt and reference photographs for each recurring character, then pull them into any generation by name.">
+        <LoraSuggestions names={[...new Set(models.flatMap((model) => model.loraCatalog.loras))].sort((a, b) => a.localeCompare(b))} />
         <CharacterLibrary initialCharacters={characterSummaries(preferences.characters)} />
+      </CollapsibleSection>
+      <CollapsibleSection title="Locations & objects" meta={`${preferences.locations.length} saved`} description="Save reusable places and things: a base description with its LoRA trigger, optional camera viewpoints that add framing and detail, linked LoRAs, and reference images.">
+        <LocationLibrary initialLocations={locationSummaries(preferences.locations)} />
       </CollapsibleSection>
       {modelDiscoveryError && <section role="alert" className="mt-8 border-l-4 border-[var(--accent)] bg-[#fbe9e5] p-5"><h2 className="font-bold">Model discovery failed</h2><p className="mt-1 text-sm leading-6 text-[var(--muted)]">{modelDiscoveryError}</p></section>}
       <CollapsibleSection title="Dropdown models" meta={`${models.length} discovered`} description="Select the exact WanGP checkpoints that appear in each creation tab. Newly discovered available checkpoints are shown by default.">

@@ -83,6 +83,34 @@ describe("image sequence drafting", () => {
     await expect(duplicate.draft()).rejects.toThrow(/Frame 2 repeats frame 1.*Draft again/);
   });
 
+  it("lets the planner pick a saved location's viewpoint per frame and leads each prose frame with that viewpoint's text", async () => {
+    const env = await setup({ answer: () => ({ frames: [
+      { prompt: "A woman sits on the bed reading.", viewpoint: "Wide left", fills: { "focal point": "" } },
+      { prompt: "Her hand rests on the open book.", viewpoint: "Close center", fills: { "focal point": "the open book" } },
+    ] }) });
+    const storage = await import("@/lib/locations/storage");
+    const location = await storage.createLocation({ name: "Bedroom", description: "[DEBedr3f] The bedroom has muted blue-gray walls." });
+    await storage.updateLocation(location.id, { viewpoints: [
+      { label: "Wide left", framing: "Wide three-quarter shot from the left foot corner.", detail: "The beige bench sits at the foot of the bed." },
+      { label: "Close center", framing: "Tight overhead close-up centered directly above {focal point}.", detail: "A narrow border of bedding." },
+    ] });
+    try {
+      const result = await env.draft({ imageCount: 2, locationId: location.id });
+      expect(result.prompts).toEqual([
+        "Wide three-quarter shot from the left foot corner. [DEBedr3f] The bedroom has muted blue-gray walls. The beige bench sits at the foot of the bed. A woman sits on the bed reading.",
+        "Tight overhead close-up centered directly above the open book. [DEBedr3f] The bedroom has muted blue-gray walls. A narrow border of bedding. Her hand rests on the open book.",
+      ]);
+      expect(result.viewpoints).toEqual(["Wide left", "Close center"]);
+      expect(env.bodies[0].response_format?.json_schema?.schema).toMatchObject({ properties: { frames: { items: { properties: { viewpoint: { enum: ["Wide left", "Close center"] }, fills: { properties: { "focal point": { type: "string" } } } } } } } });
+      const system = String(env.bodies[0].messages[0].content);
+      expect(system).toContain("- Close center: Tight overhead close-up");
+      expect(system).toContain("placed in front of your prompt automatically");
+      await expect(env.draft({ imageCount: 2, locationId: crypto.randomUUID() })).rejects.toMatchObject({ status: 409, message: expect.stringContaining("no longer saved") });
+    } finally {
+      await storage.removeLocation(location.id);
+    }
+  });
+
   it("explains an unconfigured, unreachable or timed-out LM Studio", async () => {
     const unconfigured = await setup({ env: { LM_STUDIO_BASE_URL: "" } });
     await expect(unconfigured.draft()).rejects.toMatchObject({ status: 501, message: expect.stringContaining("needs LM Studio") });

@@ -41,6 +41,35 @@ const mcpJobSchema = z.object({
   }).nullable().default(null),
 });
 
+const PHASE_LABELS: Record<string, string> = {
+  loading_model: "Loading model",
+  encoding_text: "Encoding prompt",
+  inference: "Denoising",
+  inference_stage_1: "Denoising (stage 1)",
+  inference_stage_2: "Denoising (stage 2)",
+  inference_stage_3: "Denoising (stage 3)",
+  decoding: "Decoding",
+  downloading_output: "Saving output",
+};
+
+const positive = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
+
+/**
+ * One line for the Jobs screen from WanGP's progress record: its status text
+ * (or phase), then the step and, for long videos, the sliding window. The web
+ * UI's "Prompt n/m" prefix counts its whole queue, not this job, so it is dropped.
+ */
+export function describeWanGpProgress(progress: Record<string, unknown>) {
+  const status = typeof progress.status === "string" ? progress.status.replace(/^Prompt \d+\/\d+(?:, | - |$)/, "").trim() : "";
+  const phase = typeof progress.phase === "string" ? PHASE_LABELS[progress.phase] : undefined;
+  const label = status || (typeof progress.raw_phase === "string" ? progress.raw_phase.trim() : "") || phase || "";
+  const parts = label ? [label] : [];
+  const { current_step: step, total_steps: total, window_index: window, window_count: windows } = progress;
+  if (positive(total) && typeof step === "number" && !label.includes(`${step}/${total}`)) parts.push(`step ${step}/${total}`);
+  if (positive(windows) && windows > 1 && positive(window)) parts.push(`window ${window}/${windows}`);
+  return parts.join(" · ") || undefined;
+}
+
 export function parseWanGpJobSnapshot(value: unknown) {
   const snapshot = mcpJobSchema.parse(value);
   const latestProgress = snapshot.progress ?? [...snapshot.events].reverse().find((event) => event.kind === "progress")?.data;
@@ -60,7 +89,7 @@ export function parseWanGpJobSnapshot(value: unknown) {
     id: snapshot.job_id,
     status,
     progressPercent,
-    statusMessage: typeof latestStatus === "string" ? latestStatus : typeof progressRecord.status === "string" ? progressRecord.status : undefined,
+    statusMessage: describeWanGpProgress(progressRecord) ?? (typeof latestStatus === "string" ? latestStatus : undefined),
     outputPaths: snapshot.result?.generated_files,
     error: uncertain ? snapshot.note ?? "WanGP restarted before the job outcome was recorded. Inspect its queue and gallery before retrying." : snapshot.result?.errors[0]?.message,
   };

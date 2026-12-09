@@ -25,6 +25,7 @@ export type EnhanceImageSelection = {
   referenceUploadIds?: string[];
   referenceAssetIds?: string[];
   characterReferenceIds?: string[];
+  locationReferenceIds?: string[];
 };
 
 /**

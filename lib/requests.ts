@@ -36,12 +36,14 @@ const referenceSelectionFields = {
   referenceAssetIds: z.array(z.string().uuid()).max(8).optional(),
   /** Saved character reference images, opted into per generation and drawn from one or more characters. */
   characterReferenceIds: z.array(z.string().uuid()).max(8).optional(),
+  /** Saved location and object reference images: a location's shared images plus those of the chosen viewpoint. */
+  locationReferenceIds: z.array(z.string().uuid()).max(8).optional(),
 };
 
-export type ReferenceSelection = { referenceUploadIds?: string[]; referenceAssetIds?: string[]; characterReferenceIds?: string[] };
+export type ReferenceSelection = { referenceUploadIds?: string[]; referenceAssetIds?: string[]; characterReferenceIds?: string[]; locationReferenceIds?: string[] };
 
 export function countReferences(value: ReferenceSelection) {
-  return (value.referenceUploadIds?.length ?? 0) + (value.referenceAssetIds?.length ?? 0) + (value.characterReferenceIds?.length ?? 0);
+  return (value.referenceUploadIds?.length ?? 0) + (value.referenceAssetIds?.length ?? 0) + (value.characterReferenceIds?.length ?? 0) + (value.locationReferenceIds?.length ?? 0);
 }
 
 export const imageCreateRequestSchema = baseGenerationSchema.extend({

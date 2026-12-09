@@ -36,6 +36,7 @@ export const enhancePromptRequestSchema = z.object({
   referenceUploadIds: z.array(imageId).max(8).optional(),
   referenceAssetIds: z.array(imageId).max(8).optional(),
   characterReferenceIds: z.array(imageId).max(8).optional(),
+  locationReferenceIds: z.array(imageId).max(8).optional(),
 });
 export type EnhancePromptRequest = z.infer<typeof enhancePromptRequestSchema>;
 

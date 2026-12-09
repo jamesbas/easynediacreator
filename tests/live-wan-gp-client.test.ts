@@ -180,8 +180,27 @@ describe("LiveWanGpClient", () => {
     const { jobId } = await client.generate("flux2_klein_9b", { prompt: "a cat" });
 
     expect(mcp.callTool).toHaveBeenCalledOnce();
-    expect(mcp.callTool.mock.calls[0][0]).toEqual({ name: "wangp_generate", arguments: { settings: { prompt: "a cat", model_type: "flux2_klein_9b" }, wait: true, event_limit: 0 } });
+    expect(mcp.callTool.mock.calls[0][0]).toEqual({ name: "wangp_generate", arguments: { settings: { prompt: "a cat", model_type: "flux2_klein_9b" }, wait: true, event_limit: 0, timeout_s: 2 } });
     await expect(client.getJob(jobId)).resolves.toMatchObject({ status: "completed", outputPaths: ["out.png"] });
+  });
+
+  it("hands a still-running blocking render to polling so its phases reach the Jobs screen", async () => {
+    mcp.listTools.mockResolvedValue({ tools: [
+      { name: "wangp_models", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_model", inputSchema: { type: "object", properties: {} } },
+      { name: "wangp_generate", inputSchema: { type: "object", properties: { settings: {}, wait: { type: "boolean", default: true, const: true }, timeout_s: {}, event_limit: {} } } },
+      { name: "wangp_session", inputSchema: { type: "object", properties: {} } },
+    ] });
+    mcp.callTool.mockImplementation(({ name }) => Promise.resolve(name === "wangp_generate"
+      ? result({ job_id: "job-7", done: false, status: "timeout", waiting_timed_out: true, result: null, progress: { phase: "loading_model", status: "Prompt 1/1, Loading Model" } })
+      : result({ job_id: "job-7", done: false, result: null, progress: { phase: "inference", status: "Denoising", current_step: 3, total_steps: 8 } })));
+    const client = new LiveWanGpClient("http://wan-gp.test/mcp");
+
+    const { jobId } = await client.generate("flux2_klein_9b", { prompt: "a cat" });
+
+    expect(jobId).toBe("job-7");
+    await expect(client.getJob(jobId)).resolves.toMatchObject({ status: "running", progressPercent: 37.5, statusMessage: "Denoising · step 3/8" });
+    expect(mcp.callTool.mock.calls.at(-1)?.[0]).toEqual({ name: "wangp_session", arguments: { action: "get_job", arguments: { job_id: "job-7" } } });
   });
 
   it("reads hidden checkpoint and metadata properties without breaking older definitions", async () => {

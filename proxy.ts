@@ -4,6 +4,7 @@ import { checkRateLimit, requestClientKey } from "@/lib/security/rate-limit";
 import { sessionCookieName, verifySessionToken } from "@/lib/security/session";
 
 const publicPaths = ["/login", "/api/auth/login", "/api/health"];
+const imageUploadPaths = ["/api/uploads/image", "/api/settings/character-references", "/api/settings/location-references"];
 
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
@@ -12,7 +13,7 @@ export async function proxy(request: NextRequest) {
     const forwardedHost = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
     const forwardedProto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
     if (origin && forwardedHost && origin !== `${forwardedProto}://${forwardedHost}`) return NextResponse.json({ error: "Cross-origin request denied." }, { status: 403 });
-    if (path === "/api/uploads/image") {
+    if (imageUploadPaths.includes(path)) {
       const contentLength = Number(request.headers.get("content-length") ?? 0);
       if (contentLength > (appConfig.MAX_IMAGE_UPLOAD_MB + 1) * 1024 * 1024) return NextResponse.json({ error: `Image must be smaller than ${appConfig.MAX_IMAGE_UPLOAD_MB} MB.` }, { status: 413 });
     }

@@ -36,6 +36,25 @@ async function openSequenceAndDraft() {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); router.push.mockReset(); });
 
 describe("Create Image sequence mode", () => {
+  it("inserts several saved characters into the concept and switches on their linked LoRAs", async () => {
+    const withLora = { ...qwen, loraCatalog: { supported: true, loras: ["chars/Tracey_768px.safetensors", "style.safetensors"] } };
+    const characters = [
+      { id: "c1", name: "Tracey", prompt: "[TRcy] A woman with honey-blonde hair.", gender: "female" as const, references: [], loras: [{ name: "Tracey_768px.safetensors", strength: 0.9 }] },
+      { id: "c2", name: "Marcus", prompt: "A tall man in a navy coat.", gender: "male" as const, references: [], loras: [] },
+    ];
+    renderForm({ models: [withLora], characters });
+    fireEvent.click(screen.getByRole("radio", { name: "Image sequence" }));
+    fireEvent.change(screen.getByLabelText("Concept"), { target: { value: "They meet at a cafe." } });
+    for (const name of ["Tracey", "Marcus"]) {
+      fireEvent.click(screen.getByRole("button", { name: "Insert character" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: new RegExp(name) }));
+    }
+    expect(screen.getByLabelText("Concept")).toHaveValue("They meet at a cafe. [TRcy] A woman with honey-blonde hair. A tall man in a navy coat.");
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "LoRA 1" })).toHaveValue("chars/Tracey_768px.safetensors"));
+    expect(screen.getByRole("spinbutton", { name: "chars/Tracey_768px.safetensors strength" })).toHaveValue(0.9);
+    expect(screen.queryByRole("combobox", { name: "LoRA 2" })).toBeNull();
+  });
+
   it("opens in Single image, even when reusing a job, and keeps shared settings when switching modes", () => {
     renderForm({ initialRequest: { prompt: "Reused", negativePrompt: "", modelKey: "qwen-image", count: 2, steps: 33, loras: [], advanced: {} } });
     expect(screen.getByRole("radio", { name: "Single image" })).toHaveAttribute("aria-checked", "true");

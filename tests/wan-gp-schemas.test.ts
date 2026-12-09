@@ -57,8 +57,14 @@ describe("WanGP MCP response normalization", () => {
 
   it("uses current top-level phase progress even when events are omitted", () => {
     expect(parseWanGpJobSnapshot({ job_id: "abc", done: false, progress: { phase: "denoising", status: "Rendering", current_step: 3, total_steps: 8, progress: 1 } }))
-      .toMatchObject({ status: "running", progressPercent: 37.5, statusMessage: "Rendering" });
+      .toMatchObject({ status: "running", progressPercent: 37.5, statusMessage: "Rendering · step 3/8" });
     expect(parseWanGpJobSnapshot({ job_id: "abc", done: false, progress: { current_step: 1, total_steps: null } }).progressPercent).toBeUndefined();
+  });
+
+  it("describes the phase, step and video window without the web UI's queue counter", () => {
+    expect(parseWanGpJobSnapshot({ job_id: "abc", done: false, progress: { phase: "loading_model", status: "Prompt 2/3, Loading Model" } }).statusMessage).toBe("Loading Model");
+    expect(parseWanGpJobSnapshot({ job_id: "abc", done: false, progress: { phase: "decoding", status: "" } }).statusMessage).toBe("Decoding");
+    expect(parseWanGpJobSnapshot({ job_id: "abc", done: false, progress: { phase: "inference", status: "Denoising 4/20", current_step: 4, total_steps: 20, window_index: 2, window_count: 3 } }).statusMessage).toBe("Denoising 4/20 · window 2/3");
   });
 
   it("preserves legacy event progress and queued snapshots", () => {

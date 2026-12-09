@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { config } from "@/lib/config";
 import { findSequencePromptIssues, MAX_SEQUENCE_CONCEPT_CHARS, MAX_SEQUENCE_PROMPT_CHARS, SEQUENCE_MAX_IMAGES, SEQUENCE_MIN_IMAGES, sequenceImageLimit, type FiboFrameShape } from "@/lib/image-sequence";
+import { composeLocationPrompt, findPlaceholders } from "@/lib/location-prompt";
+import { listLocations } from "@/lib/locations/storage";
 import { countReferences } from "@/lib/requests";
+import type { SavedLocation } from "@/lib/runtime/app-preferences";
 import { resolveImageCreateContext } from "@/lib/services/image-create-service";
 import { runPlanningGpuTask } from "@/lib/services/job-runner";
 import { logger } from "@/lib/telemetry";
@@ -21,6 +24,9 @@ export const imageSequenceDraftRequestSchema = z.object({
   referenceUploadIds: z.array(imageId).max(8).optional(),
   referenceAssetIds: z.array(imageId).max(8).optional(),
   characterReferenceIds: z.array(imageId).max(8).optional(),
+  locationReferenceIds: z.array(imageId).max(8).optional(),
+  /** A saved location whose viewpoints the planner chooses between, frame by frame. */
+  locationId: z.string().uuid().optional(),
 }).refine((value) => countReferences(value) <= 8, { message: "Choose no more than 8 reference images.", path: ["referenceUploadIds"] });
 export type ImageSequenceDraftRequest = z.infer<typeof imageSequenceDraftRequestSchema>;
 
@@ -54,6 +60,31 @@ function referenceNote(count: number) {
   return `${count} reference image${count === 1 ? " is" : "s are"} attached to every frame to condition the render. Name the people or objects they show and what they do in each frame, but do not describe their faces in detail — the photograph carries the likeness and a written face competes with it.`;
 }
 
+/**
+ * How the planner should use a saved location. Prose frames get the location
+ * text placed in front of them verbatim afterwards, so the planner writes only
+ * the action; a Fibo caption is JSON, so there it has to fold the text in itself.
+ */
+function locationNote(location: SavedLocation, blanks: string[], fibo: boolean) {
+  const lines = [`A saved location is set for this sequence: "${location.name}". Base description: ${JSON.stringify(location.description.trim())}`];
+  if (location.viewpoints.length) {
+    lines.push("Viewpoints, each given as label: camera framing | extra detail seen from there:");
+    for (const viewpoint of location.viewpoints) lines.push(`- ${viewpoint.label}: ${viewpoint.framing.trim() || "(no framing line)"} | ${viewpoint.detail.trim() || "(no extra detail)"}`);
+    lines.push('For each frame choose the one viewpoint whose camera position best serves that step and give its exact label in "viewpoint". Change viewpoint when the concept calls for different angles; keep one when it asks for a fixed camera.');
+  }
+  lines.push(fibo
+    ? "Carry the base description and the chosen viewpoint's extra detail into background_setting and objects, and its framing into photographic_characteristics.camera_angle. Keep any bracketed trigger word, such as [Name], exactly as written in short_description."
+    : `The ${location.viewpoints.length ? "chosen viewpoint's framing line, the base description and its extra detail are" : "base description is"} placed in front of your prompt automatically, word for word. Do not repeat or paraphrase the setting, its furnishings or the camera position; write only who is present, what they do, their wardrobe and the light.`);
+  if (blanks.length) lines.push(`Some of that text has blanks: ${blanks.map((blank) => `{${blank}}`).join(", ")}. In "fills", give a short phrase for each blank naming what that frame centres on; it replaces the blank.`);
+  return lines.join("\n");
+}
+
+/** The location text a prose frame opens with: the chosen viewpoint's framing, the base description, then its detail. */
+function locationLead(location: SavedLocation, frame: { viewpoint?: string; fills?: Record<string, string> }) {
+  const viewpoint = location.viewpoints.find((candidate) => candidate.label === frame.viewpoint);
+  return composeLocationPrompt(location.description, viewpoint, frame.fills);
+}
+
 function failureMessage(reason: EnhancerFailure, detail: string, imageCount: number) {
   switch (reason) {
     case "not_configured": return "Drafting a sequence needs LM Studio. Set LM_STUDIO_BASE_URL to your LM Studio server; Single image still works without it.";
@@ -76,6 +107,8 @@ export async function draftImageSequence(input: ImageSequenceDraftRequest) {
   const limit = sequenceImageLimit(config.MAX_QUEUED_JOBS);
   if (limit < SEQUENCE_MIN_IMAGES) throw new ImageSequenceDraftError(`Image sequences need room for at least ${SEQUENCE_MIN_IMAGES} queued jobs. Raise MAX_QUEUED_JOBS to use them.`, 409);
   if (input.imageCount > limit) throw new ImageSequenceDraftError(`Choose at most ${limit} images; the job queue holds ${config.MAX_QUEUED_JOBS}.`, 400);
+  const location = input.locationId ? (await listLocations()).find((candidate) => candidate.id === input.locationId) : undefined;
+  if (input.locationId && !location) throw new ImageSequenceDraftError("The chosen location is no longer saved. Choose another, or none, and draft again.", 409);
 
   let context;
   try { context = await resolveImageCreateContext(input); }
@@ -87,7 +120,18 @@ export async function draftImageSequence(input: ImageSequenceDraftRequest) {
   const images = references.length ? await resolveEnhancerImages(input) : [];
   const count = input.imageCount;
 
-  const frameShape = fibo === "edit" ? fiboEditShape : fibo === "scene" ? fiboCaptionShape : z.object({ prompt: z.string().trim().min(1) });
+  const labels = location?.viewpoints.map((viewpoint) => viewpoint.label) ?? [];
+  const blanks = location ? findPlaceholders([location.description, ...location.viewpoints.flatMap((viewpoint) => [viewpoint.framing, viewpoint.detail])].join("\n")) : [];
+  const locationFields = {
+    ...(labels.length ? { viewpoint: z.enum(labels as [string, ...string[]]) } : {}),
+    ...(blanks.length ? { fills: z.object(Object.fromEntries(blanks.map((blank) => [blank, z.string()]))) } : {}),
+  };
+  const locationKeys = [labels.length ? '"viewpoint"' : "", blanks.length ? '"fills"' : ""].filter(Boolean).join(" and ");
+  const captionShape = fibo === "edit" ? fiboEditShape : fibo === "scene" ? fiboCaptionShape : undefined;
+  // With a location a Fibo caption is wrapped, so the viewpoint can be read without polluting the caption itself.
+  const frameShape = captionShape
+    ? (location ? z.object({ caption: captionShape, ...locationFields }) : captionShape)
+    : z.object({ prompt: z.string().trim().min(1), ...locationFields });
   const schema = z.object({ frames: z.array(frameShape).length(count) });
   const system = fibo
     ? [
@@ -99,7 +143,10 @@ export async function draftImageSequence(input: ImageSequenceDraftRequest) {
         : "Each frame is a complete scene caption, using concrete visible details instead of vague quality adjectives.",
       fibo === "edit" ? `There are ${references.length} ordered reference images, <image_1> onward in supplied order, attached to every frame. Do not invent additional image references.` : "",
       fibo === "edit" ? (images.length ? VISION_DIRECTIVE : "Image content is not available here; do not guess unseen details.") : "",
-      `Return JSON with one key, "frames": an array of exactly ${count} caption objects in frame order.`,
+      location ? locationNote(location, blanks, true) : "",
+      location
+        ? `Return JSON with one key, "frames": an array of exactly ${count} objects in frame order, each with "caption" holding that frame's caption object${locationKeys ? `, plus ${locationKeys}` : ""}.`
+        : `Return JSON with one key, "frames": an array of exactly ${count} caption objects in frame order.`,
     ]
     : [
       SEQUENCE_SYSTEM,
@@ -109,7 +156,8 @@ export async function draftImageSequence(input: ImageSequenceDraftRequest) {
       images.length ? VISION_DIRECTIVE : "",
       imagePromptDirective(family),
       exclusionDirective(family),
-      `Return JSON with one key, "frames": an array of exactly ${count} objects in frame order, each with one string key, "prompt". Keep each prompt under ${PROSE_FRAME_BUDGET_CHARS} characters.`,
+      location ? locationNote(location, blanks, false) : "",
+      `Return JSON with one key, "frames": an array of exactly ${count} objects in frame order, each with ${locationKeys ? `a string key "prompt" plus ${locationKeys}` : 'one string key, "prompt"'}. Keep each prompt under ${PROSE_FRAME_BUDGET_CHARS} characters.`,
     ];
 
   const result = await runPlanningGpuTask(() => completeJson<{ frames: unknown[] }>({
@@ -122,12 +170,13 @@ export async function draftImageSequence(input: ImageSequenceDraftRequest) {
   }));
   if (!result.ok) throw new ImageSequenceDraftError(failureMessage(result.reason, result.detail, count), result.reason === "not_configured" ? 501 : 502);
 
+  const frames = result.value.frames as { prompt?: string; caption?: unknown; viewpoint?: string; fills?: Record<string, string> }[];
   const prompts = fibo
-    ? result.value.frames.map((frame) => JSON.stringify(frame, null, 2))
-    : (result.value.frames as { prompt: string }[]).map((frame) => clampPrompt(frame.prompt, MAX_SEQUENCE_PROMPT_CHARS));
+    ? frames.map((frame) => JSON.stringify(location ? frame.caption : frame, null, 2))
+    : frames.map((frame) => clampPrompt(location ? `${locationLead(location, frame)} ${frame.prompt ?? ""}`.trim() : frame.prompt ?? "", MAX_SEQUENCE_PROMPT_CHARS));
   const issues = findSequencePromptIssues(prompts, { fibo });
   if (issues.length) throw new ImageSequenceDraftError(`The draft could not be used: ${issues[0]} Draft again.`, 502);
 
-  logger.info({ event: "image_sequence.drafted", modelType: model.modelType, family, model: result.model, frames: count, references: references.length, images: images.length }, "Image sequence drafted");
-  return { prompts, modelKey: model.key, family, model: result.model };
+  logger.info({ event: "image_sequence.drafted", modelType: model.modelType, family, model: result.model, frames: count, references: references.length, images: images.length, location: Boolean(location) }, "Image sequence drafted");
+  return { prompts, modelKey: model.key, family, model: result.model, ...(labels.length ? { viewpoints: frames.map((frame) => frame.viewpoint ?? "") } : {}) };
 }

@@ -13,13 +13,29 @@ export function selectableLoraItems(catalog: LoraCatalog) {
     ?? catalog.loras.filter((name) => !promoted.has(name.toLocaleLowerCase())).map((filename) => ({ filename, purpose: "unclassified" as const, confidence: "low" as const, compatible: true, evidence: [] }));
 }
 
-export function LoraSelector({ catalog, initialLoras = [], initialPresetId, onSelectionChange, onPresetChange }: { catalog: LoraCatalog; initialLoras?: { name: string; strength: number }[]; initialPresetId?: string; onSelectionChange?: (loras: { name: string; strength: number }[]) => void; onPresetChange?: (preset?: LoraAccelerationPreset) => void }) {
+/**
+ * `requestedLoras` adds LoRAs from outside, such as those linked to a saved
+ * location: each new request id merges the ones this model can load, once,
+ * without disturbing what is already picked.
+ */
+export function LoraSelector({ catalog, initialLoras = [], initialPresetId, requestedLoras, onSelectionChange, onPresetChange }: { catalog: LoraCatalog; initialLoras?: { name: string; strength: number }[]; initialPresetId?: string; requestedLoras?: { id: number; loras: { name: string; strength: number }[] }; onSelectionChange?: (loras: { name: string; strength: number }[]) => void; onPresetChange?: (preset?: LoraAccelerationPreset) => void }) {
   const availableLoras = new Set(catalog.loras.map((name) => name.toLocaleLowerCase()));
   const availablePresets = new Set((catalog.accelerationPresets ?? []).map((preset) => preset.id));
   const reusableLoras = initialLoras.filter((lora) => availableLoras.has(lora.name.toLocaleLowerCase()));
   const [rows, setRows] = useState<Row[]>(() => reusableLoras.map((lora, index) => ({ id: index + 1, ...lora })));
   const [nextId, setNextId] = useState(reusableLoras.length + 1);
   const [presetId, setPresetId] = useState(initialPresetId && availablePresets.has(initialPresetId) ? initialPresetId : "");
+  const [appliedRequest, setAppliedRequest] = useState(requestedLoras?.id);
+  if (requestedLoras && requestedLoras.id !== appliedRequest) {
+    setAppliedRequest(requestedLoras.id);
+    const selectable = new Set(catalog.supported ? selectableLoraItems(catalog).map((item) => item.filename) : []);
+    const additions: Row[] = [];
+    for (const lora of requestedLoras.loras) {
+      if (!selectable.has(lora.name) || rows.length + additions.length >= 8 || [...rows, ...additions].some((row) => row.name.toLocaleLowerCase() === lora.name.toLocaleLowerCase())) continue;
+      additions.push({ id: nextId + additions.length, ...lora });
+    }
+    if (additions.length) { setRows([...rows, ...additions]); setNextId(nextId + additions.length); }
+  }
   useEffect(() => { onSelectionChange?.(rows.map(({ name, strength }) => ({ name, strength })).filter((lora) => lora.name)); }, [onSelectionChange, rows]);
 
   if (!catalog.supported) return <div className="border-t border-[var(--line)] pt-4"><p className="text-sm font-bold">LoRAs</p><p className="mt-1 text-xs leading-5 text-[var(--muted)]">{catalog.reason ?? "LoRA discovery is unavailable for this model."}</p></div>;

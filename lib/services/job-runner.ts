@@ -224,7 +224,8 @@ async function poll(jobId: string, wanGpJobId: string) {
       continue;
     }
     if (snapshot.status === "queued" || snapshot.status === "running") {
-      updateJob(jobId, { progressPercent: snapshot.progressPercent, statusMessage: current.status === "cancel_requested" ? "Cancelling in WanGP" : snapshot.statusMessage });
+      const fallback = snapshot.status === "queued" ? "Waiting in WanGP queue" : "Running in WanGP";
+      updateJob(jobId, { progressPercent: snapshot.progressPercent, statusMessage: current.status === "cancel_requested" ? "Cancelling in WanGP" : snapshot.statusMessage ?? fallback });
       continue;
     }
     if (snapshot.status === "cancelled") { updateJob(jobId, { status: "cancelled", statusMessage: "Cancelled" }); return; }

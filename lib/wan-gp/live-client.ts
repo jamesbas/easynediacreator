@@ -16,6 +16,8 @@ const MODEL_PAGE_SIZE = 10;
 const V2_PAGE_LIMIT = 100;
 const V2_MAX_PAGES = 60;
 const AVAILABILITY_CONCURRENCY = 8;
+/** Seconds a blocking `wangp_generate` waits before returning the still-running job for polling. */
+const BLOCKING_SUBMIT_TIMEOUT_S = 2;
 
 const allowedTools = new Set([
   "wangp_list_models", "wangp_get_model_metadata", "wangp_get_model_availability", "wangp_get_default_settings",
@@ -191,8 +193,11 @@ export class LiveWanGpClient implements WanGpClient {
       return { jobId: z.string().min(1).parse(result.job_id ?? result.jobId ?? result.id) };
     }
     // Without `--mcp-async` the call blocks for the whole render and returns the terminal result.
+    // A short `timeout_s` (still allowed there) makes WanGP hand back the running job instead, so
+    // the runner can poll `get_job` for its phases and steps rather than show one status throughout.
     const fallbackId = crypto.randomUUID();
-    const result = await this.call("wangp_generate", generateArguments({ wait: true, event_limit: 0 }), config.WANGP_GENERATION_TIMEOUT_MS);
+    const boundedWait = await this.toolSupportsArguments("wangp_generate", ["timeout_s"]) ? { timeout_s: BLOCKING_SUBMIT_TIMEOUT_S } : {};
+    const result = await this.call("wangp_generate", generateArguments({ wait: true, event_limit: 0, ...boundedWait }), config.WANGP_GENERATION_TIMEOUT_MS);
     const resultRecord = result && typeof result === "object" && !Array.isArray(result) ? result as Record<string, unknown> : {};
     const jobId = typeof resultRecord.job_id === "string" ? resultRecord.job_id : undefined;
     if (jobId && !isTerminalGenerationResult(result)) return { jobId };

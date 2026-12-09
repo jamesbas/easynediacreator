@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { FACE_SWAP_LORAS, faceSwapPrompt, FACE_SWAP_STEPS, KREA_FACE_SWAP_PROMPT, type FaceSwapKind } from "@/lib/face-swap-preset";
 import { CHARACTER_GENDERS, type CharacterGender, type CharacterSummary } from "@/lib/character-prompt";
+import type { LinkedLora, LocationSummary } from "@/lib/location-prompt";
 import { DEFAULT_NEGATIVE_PROMPT, type ImageEditRequest } from "@/lib/requests";
 import { SHARPEN_UNBLUR_LORA, SHARPEN_UNBLUR_PROMPT } from "@/lib/sharpen-unblur-preset";
 import type { LoraAccelerationPreset, LoraCatalog } from "@/lib/types";
@@ -14,7 +15,9 @@ import { supportsTextToImage } from "@/lib/wan-gp/text-to-image";
 import { EnhancePromptButton } from "./enhance-prompt-button";
 import { FiboPromptHelp } from "./fibo-prompt-help";
 import { InsertCharacterButton } from "./insert-character-button";
-import { LoraSelector, readLoraSelections } from "./lora-selector";
+import { InsertLocationButton } from "./insert-location-button";
+import { LoraSelector, readLoraSelections, selectableLoraItems } from "./lora-selector";
+import { chooseLocationReferences, LocationReferenceRows, selectedLocationReferenceIds, type LocationReferenceChoice } from "./reference-image-picker";
 import { FaceMaskEditor } from "./face-mask-editor";
 import type { MaskSupport } from "@/lib/wan-gp/client";
 
@@ -34,7 +37,7 @@ async function uploadImage(file: File) {
   return String(result.upload.id);
 }
 
-export function ImageEditForm({ models, assets, characters, defaultModel, promptEnhancerEnabled, initialAssetId, initialRequest }: { models: FormModel[]; assets: AssetOption[]; characters: CharacterSummary[]; defaultModel: string; promptEnhancerEnabled: boolean; initialAssetId?: string; initialRequest?: ImageEditRequest }) {
+export function ImageEditForm({ models, assets, characters, locations = [], defaultModel, promptEnhancerEnabled, initialAssetId, initialRequest }: { models: FormModel[]; assets: AssetOption[]; characters: CharacterSummary[]; locations?: LocationSummary[]; defaultModel: string; promptEnhancerEnabled: boolean; initialAssetId?: string; initialRequest?: ImageEditRequest }) {
   const router = useRouter();
   const previewUrls = useRef(new Set<string>());
   const uploadedFiles = useRef(new Map<string, string>());
@@ -52,6 +55,14 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
   const [referenceOutputsOpen, setReferenceOutputsOpen] = useState(Boolean(initialRequest?.referenceAssetIds?.length));
   const [characterIds, setCharacterIds] = useState<string[]>(() => characters.filter((character) => character.references.some((reference) => initialRequest?.characterReferenceIds?.includes(reference.id))).map((character) => character.id));
   const [faceSwapReferenceId, setFaceSwapReferenceId] = useState(() => (initialRequest?.faceSwap ? initialRequest.characterReferenceIds?.[0] ?? "" : ""));
+  const [locationChoices, setLocationChoices] = useState<LocationReferenceChoice[]>(() => {
+    const ids = new Set(initialRequest?.locationReferenceIds ?? []);
+    return locations.flatMap((location) => {
+      const viewpoint = location.viewpoints.find((candidate) => candidate.references.some((reference) => ids.has(reference.id)));
+      return viewpoint || location.references.some((reference) => ids.has(reference.id)) ? [{ locationId: location.id, viewpointId: viewpoint?.id }] : [];
+    });
+  });
+  const [loraRequest, setLoraRequest] = useState<{ id: number; loras: LinkedLora[] }>();
   const [faceSwapGender, setFaceSwapGender] = useState<CharacterGender>(initialRequest?.faceSwapGender ?? "female");
   const reusableModel = models.find((model) => model.key === initialRequest?.modelKey && model.availability === "available");
   const [modelKey, setModelKey] = useState(reusableModel?.key ?? models.find((model) => model.key === defaultModel && model.availability === "available")?.key ?? models.find((model) => model.availability === "available")?.key ?? "");
@@ -91,7 +102,10 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
     ? characterReferenceOptions.filter((option) => option.id === faceSwapReferenceId).map((option) => option.id)
     : characterReferenceOptions.filter((option) => characterIds.includes(option.characterId)).map((option) => option.id);
   const manualReferenceCount = referenceFiles.length + referenceUploadIds.length + referenceAssetIds.length;
-  const referenceCount = manualReferenceCount + selectedCharacterReferenceIds.length;
+  // Face swap takes exactly one face, so saved locations never ride along with it.
+  const selectedLocationRefIds = faceSwap ? [] : selectedLocationReferenceIds(locationChoices, locations);
+  const referenceCount = manualReferenceCount + selectedCharacterReferenceIds.length + selectedLocationRefIds.length;
+  const loraNames = selected?.loraCatalog.supported ? selectableLoraItems(selected.loraCatalog).map((item) => item.filename) : [];
   const referenceLimit = (skipSource ? selected?.maxReferenceImages : selected?.maxReferenceImagesWithSource) ?? 0;
   const fallbackReferenceLimit = (skipSource ? referenceModels[0]?.maxReferenceImages : referenceModels[0]?.maxReferenceImagesWithSource) ?? 0;
   const batchPreset = faceSwap || sharpenUnblur;
@@ -372,8 +386,15 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
       referenceUploadIds: [...referenceUploadIds, ...await Promise.all(referenceFiles.map(cachedUpload))],
       referenceAssetIds,
       characterReferenceIds: selectedCharacterReferenceIds,
+      locationReferenceIds: selectedLocationRefIds,
     };
   }
+
+  /** Switching a location's images on moves to a reference-capable model, as the character toggles do. */
+  const changeLocationChoices = (next: LocationReferenceChoice[]) => {
+    setLocationChoices(next);
+    if (next.length > locationChoices.length && !selected?.maxReferenceImages && referenceModels[0]) selectModel(referenceModels[0].key);
+  };
 
   return <form className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]" onSubmit={async (event) => {
     event.preventDefault();
@@ -417,6 +438,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
             referenceUploadIds: submittedReferenceUploadIds,
             referenceAssetIds,
             characterReferenceIds: selectedCharacterReferenceIds,
+            locationReferenceIds: selectedLocationRefIds,
             faceSwap,
             faceSwapGender,
             sharpenUnblur,
@@ -518,6 +540,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
             </span>
             <input type="checkbox" role="switch" aria-label={`Use ${character.name} reference images`} checked={characterIds.includes(character.id)} onChange={(event) => { setCharacterIds((current) => event.target.checked ? [...current, character.id] : current.filter((id) => id !== character.id)); if (event.target.checked && !selected?.maxReferenceImages && referenceModels[0]) selectModel(referenceModels[0].key); }} className="size-5 shrink-0 accent-[var(--teal)]" />
           </label>)}</div>)}
+        {!faceSwap && <LocationReferenceRows locations={locations} choices={locationChoices} onChange={changeLocationChoices} />}
         <label onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); addReferenceFiles([...event.dataTransfer.files]); }} className="mt-3 flex min-h-28 cursor-pointer items-center justify-center border border-dashed border-[#9ca69d] bg-[#f6f4ee] px-4 text-center hover:border-[var(--teal)]">
           <span><Upload className="mx-auto mb-2 text-[var(--teal)]" size={24} /><strong className="block text-sm">Drop or choose reference images</strong></span>
           <input className="sr-only" type="file" multiple accept="image/jpeg,image/png,image/webp" onChange={(event) => { addReferenceFiles([...(event.target.files ?? [])]); event.target.value = ""; }} />
@@ -527,7 +550,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
       </section>
 
       <section className="border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-7">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-3"><label htmlFor="edit-prompt" className="block text-sm font-bold">Edit prompt</label><span className="flex flex-wrap items-center gap-2"><EnhancePromptButton enabled={promptEnhancerEnabled} prompt={prompt} disabled={batchPreset} context={{ workflowType: "image-edit", modelKey, hasSourceImage: !skipSource && sourceCount > 0, referenceCount }} prepareImages={prepareEnhanceImages} onChange={setPrompt} onError={setError} /><InsertCharacterButton characters={characters} prompt={prompt} textarea={promptRef} disabled={faceSwap} onInsert={(value) => { setError(""); setPrompt(value); }} onOverflow={setError} /></span></div>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-3"><label htmlFor="edit-prompt" className="block text-sm font-bold">Edit prompt</label><span className="flex flex-wrap items-center gap-2"><EnhancePromptButton enabled={promptEnhancerEnabled} prompt={prompt} disabled={batchPreset} context={{ workflowType: "image-edit", modelKey, hasSourceImage: !skipSource && sourceCount > 0, referenceCount }} prepareImages={prepareEnhanceImages} onChange={setPrompt} onError={setError} /><InsertCharacterButton characters={characters} prompt={prompt} textarea={promptRef} disabled={faceSwap} loraNames={batchPreset ? [] : loraNames} onAddLoras={(loras) => setLoraRequest((current) => ({ id: (current?.id ?? 0) + 1, loras }))} onInsert={(value) => { setError(""); setPrompt(value); }} onOverflow={setError} />{locations.length > 0 && <InsertLocationButton locations={locations} prompt={prompt} textarea={promptRef} disabled={faceSwap} loraNames={batchPreset ? [] : loraNames} referencesUnavailable={referenceModels.length ? undefined : "No installed model accepts reference images."} onInsert={(value) => { setError(""); setPrompt(value); }} onOverflow={setError} onAddLoras={(loras) => setLoraRequest((current) => ({ id: (current?.id ?? 0) + 1, loras }))} onAttachReferences={(locationId, viewpointId) => changeLocationChoices(chooseLocationReferences(locationChoices, { locationId, viewpointId }))} />}</span></div>
         <textarea ref={promptRef} id="edit-prompt" name="prompt" required readOnly={faceSwap} rows={7} maxLength={4000} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Describe what should change and what should stay the same..." className="w-full rounded-md border border-[#b8beb7] bg-white p-4 leading-7 outline-none focus:border-[var(--teal)] read-only:bg-[#f1f0eb]" />
         {selected?.logicalKey === "fibo2-edit" && <FiboPromptHelp editing={fiboTurbo || !skipSource && sourceCount > 0 || referenceCount > 0} />}
         <label htmlFor="edit-negative-prompt" className="mb-2 mt-5 block text-sm font-bold">Negative prompt{fiboTurbo ? " (unused by Edit Turbo)" : ""}</label>
@@ -559,7 +582,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
       <label className="block text-sm font-bold">Resolution<select name="resolution" key={modelKey} defaultValue={reuseSelections ? initialRequest?.resolution ?? selected?.controls.defaultResolution : selected?.controls.defaultResolution} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3">{(selected?.controls.resolutions ?? [{ label: "1024x1024", value: "1024x1024" }]).map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>
       <label className="block text-sm font-bold">Steps<input name="steps" type="number" min={selected?.controls.steps.min ?? 1} max={selected?.controls.steps.max ?? 200} step={selected?.controls.steps.step ?? 1} value={accelerationPreset?.settings.numInferenceSteps ?? steps} disabled={faceSwap || accelerationPreset?.settings.numInferenceSteps !== undefined} onChange={(event) => setSteps(Number(event.target.value))} required className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" /></label>
       {selected?.controls.guidance && <label className="block text-sm font-bold">Guidance (CFG)<input name="guidanceScale" type="number" min={selected.controls.guidance.min} max={selected.controls.guidance.max} step={selected.controls.guidance.step} value={effectiveGuidance} disabled={faceSwap || selected.lockedGuidance !== undefined || accelerationPreset?.settings.guidanceScale !== undefined} onChange={(event) => setGuidanceScale(Number(event.target.value))} required className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" /></label>}
-      {faceSwap ? qwenFaceSwap ? <div className="border-t border-[var(--line)] pt-4"><label className="block text-sm font-bold">Face to swap in<select value={faceSwapGender} onChange={(event) => selectFaceSwapGender(event.target.value as CharacterGender)} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3">{CHARACTER_GENDERS.map((choice) => <option key={choice} value={choice}>{choice === "female" ? "Woman" : "Man"}</option>)}</select></label><p className="mt-2 text-[0.68rem] leading-4 text-[var(--muted)]">Sets the subject wording in the head-swap prompt.</p><p className="mt-4 text-sm font-bold">Face-swap LoRAs</p><div className="mt-3 space-y-2">{FACE_SWAP_LORAS.map((lora) => <div key={lora.name} className="grid grid-cols-[minmax(0,1fr)_42px] gap-2 text-xs"><span className="truncate" title={lora.name}>{lora.name.split("/").at(-1)}</span><strong className="text-right">{lora.strength}</strong></div>)}</div></div> : <p className="border-t border-[var(--line)] pt-4 text-xs leading-5 text-[var(--muted)]">Krea uses its built-in Identity Edit v2 component. No additional LoRAs or acceleration presets are applied.</p> : sharpenUnblur ? <div className="border-t border-[var(--line)] pt-4"><p className="text-sm font-bold">Sharpen and Unblur LoRA</p><div className="mt-3 grid grid-cols-[minmax(0,1fr)_42px] gap-2 text-xs"><span className="truncate" title={SHARPEN_UNBLUR_LORA.name}>{SHARPEN_UNBLUR_LORA.name}</span><strong className="text-right">{SHARPEN_UNBLUR_LORA.strength}</strong></div><p className="mt-2 text-[0.68rem] leading-4 text-[var(--muted)]">Other LoRAs are disabled for this preset.</p></div> : <LoraSelector key={modelKey} catalog={selected?.loraCatalog ?? { supported: false, loras: [], reason: "Select a model first." }} initialLoras={reuseSelections ? initialRequest?.loras : selected?.defaultLoras} initialPresetId={reuseSelections ? initialRequest?.loraPresetId : undefined} onPresetChange={(next) => { if (next) { previousAccelerationValues.current = { steps, guidance: guidanceScale }; setAccelerationPreset(next); } else { setAccelerationPreset(undefined); setSteps(previousAccelerationValues.current.steps); setGuidanceScale(previousAccelerationValues.current.guidance); } }} />}
+      {faceSwap ? qwenFaceSwap ? <div className="border-t border-[var(--line)] pt-4"><label className="block text-sm font-bold">Face to swap in<select value={faceSwapGender} onChange={(event) => selectFaceSwapGender(event.target.value as CharacterGender)} className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3">{CHARACTER_GENDERS.map((choice) => <option key={choice} value={choice}>{choice === "female" ? "Woman" : "Man"}</option>)}</select></label><p className="mt-2 text-[0.68rem] leading-4 text-[var(--muted)]">Sets the subject wording in the head-swap prompt.</p><p className="mt-4 text-sm font-bold">Face-swap LoRAs</p><div className="mt-3 space-y-2">{FACE_SWAP_LORAS.map((lora) => <div key={lora.name} className="grid grid-cols-[minmax(0,1fr)_42px] gap-2 text-xs"><span className="truncate" title={lora.name}>{lora.name.split("/").at(-1)}</span><strong className="text-right">{lora.strength}</strong></div>)}</div></div> : <p className="border-t border-[var(--line)] pt-4 text-xs leading-5 text-[var(--muted)]">Krea uses its built-in Identity Edit v2 component. No additional LoRAs or acceleration presets are applied.</p> : sharpenUnblur ? <div className="border-t border-[var(--line)] pt-4"><p className="text-sm font-bold">Sharpen and Unblur LoRA</p><div className="mt-3 grid grid-cols-[minmax(0,1fr)_42px] gap-2 text-xs"><span className="truncate" title={SHARPEN_UNBLUR_LORA.name}>{SHARPEN_UNBLUR_LORA.name}</span><strong className="text-right">{SHARPEN_UNBLUR_LORA.strength}</strong></div><p className="mt-2 text-[0.68rem] leading-4 text-[var(--muted)]">Other LoRAs are disabled for this preset.</p></div> : <LoraSelector key={modelKey} catalog={selected?.loraCatalog ?? { supported: false, loras: [], reason: "Select a model first." }} initialLoras={reuseSelections ? initialRequest?.loras : selected?.defaultLoras} initialPresetId={reuseSelections ? initialRequest?.loraPresetId : undefined} requestedLoras={loraRequest} onPresetChange={(next) => { if (next) { previousAccelerationValues.current = { steps, guidance: guidanceScale }; setAccelerationPreset(next); } else { setAccelerationPreset(undefined); setSteps(previousAccelerationValues.current.steps); setGuidanceScale(previousAccelerationValues.current.guidance); } }} />}
       <details className="border-t border-[var(--line)] pt-4"><summary className="cursor-pointer text-sm font-bold">Advanced</summary><div className="mt-4 space-y-4">
         {selected?.controls.solvers.length ? <label className="block text-sm font-bold">Solver<select className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3 disabled:bg-[#f1f0eb]" value={effectiveSolver} disabled={qwenFaceSwap || accelerationPreset?.settings.sampleSolver !== undefined} onChange={(event) => setSampleSolver(event.target.value)}><option value="">Model default</option>{qwenFaceSwap && !selected.controls.solvers.some((choice) => choice.value === "lightning") && <option value="lightning">Lightning</option>}{selected.controls.solvers.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label> : null}
         {selected?.controls.schedulers.length ? <label className="block text-sm font-bold">Scheduler<select className="mt-2 min-h-11 w-full rounded-md border border-[#b8beb7] bg-white px-3" value={scheduler} onChange={(event) => setScheduler(event.target.value)}><option value="">Model default</option>{selected.controls.schedulers.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label> : null}

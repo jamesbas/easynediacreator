@@ -1,5 +1,6 @@
 import sharp from "sharp";
 import { resolveCharacterReferencePaths } from "@/lib/characters/storage";
+import { resolveLocationReferencePaths } from "@/lib/locations/storage";
 import { getOutput } from "@/lib/runtime/output-registry";
 import { logger } from "@/lib/telemetry";
 import { getUpload } from "@/lib/uploads/storage";
@@ -22,6 +23,7 @@ export type EnhancerImageSelection = {
   referenceUploadIds?: string[];
   referenceAssetIds?: string[];
   characterReferenceIds?: string[];
+  locationReferenceIds?: string[];
 };
 
 export type EnhancerImage = { label: string; dataUrl: string };
@@ -50,8 +52,10 @@ function assetPath(id?: string) {
  */
 export async function resolveEnhancerImages(selection: EnhancerImageSelection) {
   const characters = await resolveCharacterReferencePaths(selection.characterReferenceIds ?? []).catch(() => []);
+  const locations = new Set(await resolveLocationReferencePaths(selection.locationReferenceIds ?? []).catch(() => []));
   const references = [
     ...characters,
+    ...locations,
     ...(selection.referenceUploadIds ?? []).map(uploadPath),
     ...(selection.referenceAssetIds ?? []).map(assetPath),
   ].filter((path): path is string => Boolean(path));
@@ -64,7 +68,9 @@ export async function resolveEnhancerImages(selection: EnhancerImageSelection) {
   if (start) roles.push({ path: start, describe: (position) => `Image ${position} is the start frame. The clip opens on exactly this, so it fixes the opening composition, subjects, wardrobe and light.` });
   if (end) roles.push({ path: end, describe: (position) => `Image ${position} is the end frame. The clip must arrive at exactly this.` });
   if (source) roles.push({ path: source, describe: (position) => `Image ${position} is the picture being edited. Write only the change, and name what must stay as it is.` });
-  for (const path of references) roles.push({ path, describe: (position) => `Image ${position} is a reference: a person or object to carry into the result, not a frame of it.` });
+  for (const path of references) roles.push({ path, describe: locations.has(path)
+    ? (position) => `Image ${position} is a reference for a saved location or object: the setting or item to carry into the result, not a frame of it.`
+    : (position) => `Image ${position} is a reference: a person or object to carry into the result, not a frame of it.` });
 
   const selected = roles.slice(0, MAX_ENHANCER_IMAGES);
   const encoded = await Promise.all(selected.map(async (role, index) => {

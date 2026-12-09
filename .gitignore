@@ -42,6 +42,7 @@ yarn-error.log*
 /data/thumbnails/*
 /data/temp/*
 /data/character-references/*
+/data/location-references/*
 /data/model-selections.json
 /data/model-visibility.json
 /data/app-preferences.json

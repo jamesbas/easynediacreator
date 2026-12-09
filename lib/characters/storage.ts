@@ -6,6 +6,7 @@ import { assertPathInsideRoot } from "@/lib/security/path-policy";
 import { validateImageBuffer } from "@/lib/uploads/validate-image";
 import { characterSchema, characterReferenceSchema, getAppPreferences, setAppPreferences, type CharacterReference } from "@/lib/runtime/app-preferences";
 import type { CharacterGender } from "@/lib/character-prompt";
+import type { LinkedLora } from "@/lib/location-prompt";
 
 /**
  * The named character library and its reference photographs.
@@ -38,7 +39,7 @@ export async function createCharacter(input: { name: string; prompt?: string; ge
   return character;
 }
 
-export async function updateCharacter(id: string, input: { name?: string; prompt?: string; gender?: CharacterGender }) {
+export async function updateCharacter(id: string, input: { name?: string; prompt?: string; gender?: CharacterGender; loras?: LinkedLora[] }) {
   const existing = await listCharacters();
   const current = existing.find((candidate) => candidate.id === id);
   if (!current) throw new Error("Character was not found.");

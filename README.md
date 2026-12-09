@@ -25,7 +25,8 @@ Powered by WanGP by DeepBeepMeep.
 - Select multiple model-aligned LoRAs with individual strengths.
 - Select classifier-backed acceleration presets separately from character, style, motion, and other LoRAs.
 - Combine acceleration presets with additional validated content LoRAs; preset LoRAs are applied first.
-- Save a private default character prompt and insert it into image prompts at the cursor.
+- Save named characters (prompt, reference photos and optional linked LoRAs) and insert them into prompts or an Image sequence concept at the cursor; their linked LoRAs are switched on when the selected model has them.
+- Save reusable **locations and objects** (for example a room LoRA): a base description with its trigger word, optional camera viewpoints that add a framing line and extra detail, linked LoRAs, and shared or per-viewpoint reference images. Insert them into Create Image and Edit Image prompts, or let an Image sequence pick a viewpoint per frame.
 - Enhance any generation prompt through a language model running in LM Studio, written for the checkpoint that will render it.
 - Plan an **Image sequence** on Create Image: LM Studio drafts 2–10 ordered prompts from one concept, you review and edit them, and one approval queues one image per prompt with identical settings, rendered in order.
 - Follow, cancel, retry, clear, and reuse the settings of in-memory generation jobs.
@@ -103,7 +104,7 @@ Restart the app, open Settings, and select **Refresh models**. Unmatched or unav
 
 The client supports MCP API v1, v2, and the current v2.1 contract. For v2/v2.1, installed checkpoints are checked under `WANGP_CKPTS_ROOT`, which defaults to the `ckpts` sibling of `WANGP_LORA_ROOT`. Set this explicitly if your checkpoints live elsewhere. Compact model definitions are supplemented with their advertised `URLs` and `metadata` properties so installed-model detection and generation controls keep working.
 
-To share the browser UI's models and queue, start WanGP with `--mcp-webui`, or enable **Configuration > Agents > Enable MCP with Web UI** and restart. MCP is off by default after upgrading. A standalone `--mcp` process has its own queue and gallery. The client uses asynchronous generation when advertised; otherwise it waits for generation with `WANGP_GENERATION_TIMEOUT_MS` (one hour by default).
+To share the browser UI's models and queue, start WanGP with `--mcp-webui`, or enable **Configuration > Agents > Enable MCP with Web UI** and restart. MCP is off by default after upgrading. A standalone `--mcp` process has its own queue and gallery. The client uses asynchronous generation when advertised (`--mcp-async`). Otherwise it submits with a short `timeout_s`, so WanGP hands back the still-running job after two seconds; either way the Jobs page polls it and shows WanGP's phase (loading model, encoding prompt, denoising, decoding), step and, for long videos, sliding window. `WANGP_GENERATION_TIMEOUT_MS` (one hour by default) still bounds a submission call.
 
 Current completed jobs can return Gallery records instead of `generated_files`. The client resolves their authorized paths, including `@outputs`, against `WANGP_OUTPUT_ROOT`. That directory must correspond to the connected agent's output workspace and be accessible to Easy Media Generator; an HTTP MCP connection alone does not mount remote output files. No paths outside the approved output root can be registered.
 
@@ -190,6 +191,19 @@ Frames render strictly in order, at most one per sequence at a time, while unrel
 
 An explicit seed is copied to every frame; a blank seed keeps WanGP's default. Shared descriptions, references on supported checkpoints, and a character or product LoRA all help continuity, but exact identity across independently rendered frames depends on the checkpoint.
 
+Use **Insert character** beside the Concept to drop one or more saved characters into it; each one's linked LoRAs are added to the LoRA list when the selected model has them. Choose a saved **Location** beside the image count to have the planner pick one of its viewpoints for each frame (shown as a tag on the frame). For prose checkpoints the chosen viewpoint's framing line, the base description and its extra detail lead each frame's prompt word for word, and the planner fills any `{blank}` per frame; for Fibo the planner folds that text into the scene JSON. Choosing a location also adds its linked LoRAs and, when they fit, switches on its shared reference images. A sequence sends one reference set to every frame, so viewpoint-only images are not used there.
+
+### Locations and objects
+
+**Settings → Locations & objects** keeps up to 24 reusable places and things, such as a bedroom trained as a LoRA. Each has a name, a type (location or object), and a **base description** that should include the LoRA trigger word, for example `[DEBedr3f] The bedroom has muted blue-gray walls...`.
+
+- **Viewpoints** are optional named camera positions (up to 12), each with a **framing line** and **extra detail**. Inserting a viewpoint produces *framing line → base description → extra detail*. **Add 3×3 room grid** creates Wide/Medium/Close × Left/Center/Right, and **Paste shot table** imports rows of `shot, framing line, extra detail` from a spreadsheet (tab-separated) or a Markdown table.
+- Write `{focal point}` (any name in braces) for a blank you fill in when inserting; a pasted `[focal point]` with a space becomes one, while a trigger such as `[DEBedr3f]` is kept as written.
+- **Linked LoRAs** are offered when you insert the location, matched against the selected model's catalog by exact identifier or by file name.
+- **Reference images**: up to 4 shared images, plus up to 2 per saved viewpoint that are sent only with that viewpoint. They go to WanGP after any character images and before uploads.
+
+On Create Image and Edit Image, **Insert location** picks the location and viewpoint, fills any blanks, previews the text, and can add the linked LoRAs and attach the reference images in one step. The Reference images panel also has a switch per location, with a choice of which viewpoint's images join the shared ones. Locations are not offered for Face swap.
+
 ### Video workflow controls
 
 - **Model discovery** lists every locally available MCP video model by its exact `model_type`; it is not restricted by an application video allow-list. `DEFAULT_VIDEO_MODEL` may name an exact model type and defaults to `minimax_h3_fl2va_pruned_pdd`. The legacy `ltx-2` value preserves the saved preferred LTX checkpoint when available.
@@ -236,7 +250,7 @@ The same setting marks the GPU as shared for **Image sequence** drafting. A draf
 
 ### Local application settings
 
-The Settings page stores an editable default character prompt in `data/app-preferences.json`. The Create Image page can insert it at the current cursor without replacing unrelated prompt text. This file and `data/lora-classifier-overrides.json` are private runtime data and are excluded from Git.
+The Settings page stores an editable default character prompt, and the saved locations and objects, in `data/app-preferences.json`; their reference images live in `data/character-references/` and `data/location-references/`. The Create Image page can insert it at the current cursor without replacing unrelated prompt text. These files and `data/lora-classifier-overrides.json` are private runtime data and are excluded from Git.
 
 ## Private Production Deployment
 
