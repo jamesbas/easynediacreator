@@ -5,7 +5,7 @@ import { clearModelCache, getModels } from "@/lib/runtime/model-cache";
 import { resetJobsForTests } from "@/lib/runtime/job-registry";
 import { createImage } from "@/lib/services/image-create-service";
 import { editImage } from "@/lib/services/image-edit-service";
-import { enqueueJob } from "@/lib/services/job-runner";
+import { admitJobs, enqueueJob } from "@/lib/services/job-runner";
 import { resetUploadsForTests, storeImageUpload } from "@/lib/uploads/storage";
 import { setWanGpClientForTests } from "@/lib/wan-gp";
 import { buildFibo2ImageSettings } from "@/lib/wan-gp/adapters/fibo2-image";
@@ -15,7 +15,10 @@ import { getImageFallbackResolutions } from "@/lib/wan-gp/image-presets";
 import { getLoraDirectoryName } from "@/lib/wan-gp/local-lora-catalog";
 import { supportsTextToImage } from "@/lib/wan-gp/text-to-image";
 
-vi.mock("@/lib/services/job-runner", () => ({ enqueueJob: vi.fn() }));
+vi.mock("@/lib/services/job-runner", async () => {
+  const { createJob } = await import("@/lib/runtime/job-registry");
+  return { enqueueJob: vi.fn(), admitJobs: vi.fn((admissions: Array<{ job: Parameters<typeof createJob>[0] }>) => admissions.map((admission) => createJob(admission.job))) };
+});
 
 const caption = { short_description: 'A matte blue mug labeled "TEA".', objects: [{ description: "A matte blue ceramic mug", location: "left" }], text_render: [{ text: "TEA", location: "on the mug", typography: "bold sans-serif" }] };
 const createRequest = () => imageCreateRequestSchema.parse({ modelKey: "fibo2", prompt: JSON.stringify(caption, null, 2), steps: 50, guidanceScale: 5, seed: 123, resolution: "1024x1024", count: 2 });
@@ -66,7 +69,7 @@ describe("Fibo 2.0 workflow support", () => {
     const job = await createImage(createRequest());
     expect(job.requestSnapshot.request).toMatchObject({ seed: 123, resolution: "1024x1024", steps: 50, guidanceScale: 5 });
     expect(JSON.parse(job.prompt)).toEqual(caption);
-    expect(enqueueJob).toHaveBeenCalledWith(expect.objectContaining({ modelType: "fibo2_dev_fixture", settings: expect.objectContaining({ prompt: JSON.stringify(caption), seed: 123, num_inference_steps: 50, guidance_scale: 5, batch_size: 2, video_prompt_type: "", image_refs: [], multi_prompts_gen_type: "FG" }) }));
+    expect(admitJobs).toHaveBeenCalledWith([expect.objectContaining({ modelType: "fibo2_dev_fixture", settings: expect.objectContaining({ prompt: JSON.stringify(caption), seed: 123, num_inference_steps: 50, guidance_scale: 5, batch_size: 2, video_prompt_type: "", image_refs: [], multi_prompts_gen_type: "FG" }) })]);
   });
 
   it("clears inherited control state and a second prompt enhancer", async () => {

@@ -26,10 +26,10 @@ describe("WanGP MCP response normalization", () => {
   it("projects controls moved into the full model definition", () => {
     expect(mergeWanGpModelDefinition(
       { metadata: { capabilities: { lora: true } } },
-      { sample_solvers: [["Default", "default"]], guidance_max_phases: 1, URLs: ["not-projected"], metadata: { setting_values: { sample_solver: { choices: [["Default", "default"]] } } } },
+      { sample_solvers: [["Default", "default"]], guidance_max_phases: 1, no_negative_prompt: true, URLs: ["not-projected"], metadata: { setting_values: { sample_solver: { choices: [["Default", "default"]] } } } },
     )).toEqual({
       metadata: { capabilities: { lora: true }, setting_values: { sample_solver: { choices: [["Default", "default"]] } }, },
-      model_def: { sample_solvers: [["Default", "default"]], guidance_max_phases: 1 },
+      model_def: { sample_solvers: [["Default", "default"]], guidance_max_phases: 1, no_negative_prompt: true },
     });
   });
 

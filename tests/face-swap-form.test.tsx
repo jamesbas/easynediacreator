@@ -18,7 +18,7 @@ const controls = {
   schedulers: [],
   defaultSolver: "euler",
 };
-const model = (key: string, kind?: FaceSwapKind) => ({ key, logicalKey: key, displayName: key, availability: "available", capabilities: ["reference-image"], faceSwapKind: kind, supportsMask: true, controls, maxReferenceImages: 3, maxReferenceImagesWithSource: 2, loraCatalog: { supported: true, loras: [] }, defaultLoras: [{ name: "unwanted.safetensors", strength: 1 }] });
+const model = (key: string, kind?: FaceSwapKind) => ({ key, logicalKey: key, displayName: key, availability: "available", capabilities: ["reference-image"], supportsNegativePrompt: true, faceSwapKind: kind, supportsMask: true, controls, maxReferenceImages: 3, maxReferenceImagesWithSource: 2, loraCatalog: { supported: true, loras: [] }, defaultLoras: [{ name: "unwanted.safetensors", strength: 1 }] });
 const models = [model("qwen-image-edit", "qwen"), model("krea-2-edit", "krea"), model("fibo2-edit")];
 let fetchMock: ReturnType<typeof vi.fn<(url: string, options?: { body?: string }) => Promise<Response>>>;
 beforeEach(() => {

@@ -27,6 +27,41 @@ describe("image-create adapters", () => {
     expect(settings).not.toHaveProperty("guidance_scale");
   });
 
+  it("creates Flux Klein images when the installed contract omits override_profile", () => {
+    const settings = buildFluxKleinImageSettings(
+      { prompt: "Sunset at the beach", negativePrompt: "blurry", modelKey: "flux-klein-9b", count: 1, steps: 4, loras: [{ name: "landscape.safetensors", strength: 0.8 }], advanced: {} },
+      { prompt: "", negative_prompt: "", image_prompt_type: "", video_prompt_type: "", resolution: "1024x1024", batch_size: 1, num_inference_steps: 4, seed: -1, activated_loras: [], loras_multipliers: "" },
+      { model_def: { inpaint_support: true }, metadata: { media_inputs: { image: { reference: true, control: true, mask: true } }, capabilities: { lora: true } } },
+      "flux2_klein_9b",
+    );
+
+    expect(settings).toMatchObject({ prompt: "Sunset at the beach", resolution: "1024x1024", num_inference_steps: 4, image_prompt_type: "", video_prompt_type: "", activated_loras: ["landscape.safetensors"], loras_multipliers: "0.8" });
+    expect(settings).not.toHaveProperty("override_profile");
+  });
+
+  it("applies the Flux memory recipe when only the schema exposes override_profile", () => {
+    const settings = buildFluxKleinImageSettings(
+      { prompt: "Sunset at the beach", negativePrompt: "blurry", modelKey: "flux-klein-9b", count: 1, steps: 4, loras: [], advanced: {} },
+      { prompt: "", negative_prompt: "", image_prompt_type: "", video_prompt_type: "", resolution: "1024x1024", num_inference_steps: 4 },
+      { properties: { override_profile: { type: "number" } } },
+      "flux2_klein_9b",
+    );
+
+    expect(settings.override_profile).toBe(4.5);
+  });
+
+  it.each([{}, { negative_prompt: "Inherited unsupported negative" }])("omits negative prompts for Klein KV, including stale defaults (%j)", (negativeDefaults) => {
+    const settings = buildFluxKleinImageSettings(
+      { prompt: "A blue ceramic mug", negativePrompt: "blurry", modelKey: "flux-klein-9b::flux2_klein_9b_kv", count: 1, steps: 4, loras: [], advanced: {} },
+      { prompt: "", image_prompt_type: "", video_prompt_type: "", resolution: "1024x1024", num_inference_steps: 4, activated_loras: [], loras_multipliers: "", ...negativeDefaults },
+      { model_def: { no_negative_prompt: true } },
+      "flux2_klein_9b_kv",
+    );
+
+    expect(settings).toMatchObject({ prompt: "A blue ceramic mug", resolution: "1024x1024", num_inference_steps: 4 });
+    expect(settings).not.toHaveProperty("negative_prompt");
+  });
+
   it("submits explicit Qwen Guidance and forces 1 for Lightning LoRAs", () => {
     const defaults = { image_mode: 1, image_prompt_type: "", video_prompt_type: "", prompt: "", negative_prompt: "", guidance_scale: 9, num_inference_steps: 30, activated_loras: [], loras_multipliers: "" };
     const standard = buildQwenImageSettings(

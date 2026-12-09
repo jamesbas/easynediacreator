@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FACE_SWAP_LORAS } from "@/lib/face-swap-preset";
 import { discoverModels } from "@/lib/wan-gp/discovery";
 import { buildFluxKleinImageSettings } from "@/lib/wan-gp/adapters/flux-klein-image";
+import { buildFluxKleinEditSettings } from "@/lib/wan-gp/adapters/flux-klein-edit";
 import { buildKrea2ImageEditSettings } from "@/lib/wan-gp/adapters/krea2-image-edit";
 import { buildLtx2VideoSettings } from "@/lib/wan-gp/adapters/ltx2-video";
 import { buildVideoSettings } from "@/lib/wan-gp/adapters/video";
@@ -53,6 +54,25 @@ describe.runIf(runLive)("live WanGP MCP", () => {
     expect(settings).not.toHaveProperty("image_mode");
     expect(settings).not.toHaveProperty("guidance_scale");
   });
+
+  it.each(["flux2_klein_9b", "flux2_klein_9b_kv", "flux2_klein_base_9b"])("builds Flux Klein create and edit settings against the installed contract (%s)", async (modelType) => {
+    const [defaults, schema] = await Promise.all([client.getDefaultSettings(modelType), client.getModelSchema(modelType)]);
+    const settings = buildFluxKleinImageSettings(
+      { prompt: "A blue ceramic mug on a wooden table", negativePrompt: "blurry", modelKey: "flux-klein-9b", count: 1, steps: 4, loras: [], advanced: {} },
+      defaults, schema, modelType,
+    );
+
+    expect(settings).toMatchObject({ prompt: "A blue ceramic mug on a wooden table", resolution: "1024x1024", num_inference_steps: 4, image_prompt_type: "", video_prompt_type: "", activated_loras: [], loras_multipliers: "" });
+    const editSettings = buildFluxKleinEditSettings(
+      { prompt: "Make the mug blue", negativePrompt: "blurry", modelKey: "flux-klein-9b", steps: 4, faceSwap: false, sharpenUnblur: false, loras: [], advanced: {} },
+      defaults, schema, modelType, "C:\\input\\mug.png",
+    );
+    expect(editSettings).toMatchObject({ prompt: "Make the mug blue", image_refs: ["C:\\input\\mug.png"], video_prompt_type: "KI" });
+    for (const result of [settings, editSettings]) {
+      if (modelType === "flux2_klein_9b_kv") expect(result).not.toHaveProperty("negative_prompt");
+      else expect(result.negative_prompt).toBe("blurry");
+    }
+  }, 30_000);
 
   it("builds current Krea Turbo Edit settings without CFG", async () => {    const model = (await discoverModels(client, DEFAULT_MODEL_SELECTIONS)).find((candidate) => candidate.workflowType === "image-edit" && candidate.key === "krea-2-edit");
     expect(model?.modelType).toBe("krea2_turbo_edit");

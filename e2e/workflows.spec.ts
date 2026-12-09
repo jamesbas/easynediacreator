@@ -422,3 +422,41 @@ test("hides CFG for Krea 2 Turbo Edit when WanGP disables guidance", async ({ pa
   await page.getByRole("combobox", { name: "Model", exact: true }).selectOption("krea-2-edit");
   await expect(page.getByLabel("Guidance (CFG)")).toHaveCount(0);
 });
+test("offers Image sequence beside Single image and explains that drafting needs LM Studio", async ({ page }) => {
+  await page.goto("/create-image");
+  await expect(page.getByRole("radio", { name: "Single image" })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("radio", { name: "Image sequence" }).click();
+  await expect(page.getByLabel("Concept")).toBeVisible();
+  await expect(page.getByText(/Drafting prompts requires LM Studio/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Draft prompts" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Generate 4 images" })).toBeDisabled();
+  await page.getByRole("radio", { name: "Single image" }).click();
+  await expect(page.getByLabel("Prompt", { exact: true })).toBeVisible();
+});
+
+test("renders an approved sequence in order and clears it as a unit", async ({ page }) => {
+  test.setTimeout(120_000);
+  const tag = crypto.randomUUID().slice(0, 8);
+  const prompts = [1, 2, 3].map((frame) => `Sequence ${tag} frame ${frame}: a dark blue coupe nearing a stop sign`);
+  const data = { submissionId: crypto.randomUUID(), settings: { modelKey: "qwen-image", negativePrompt: "", steps: 20, loras: [], advanced: {} }, prompts };
+  // Earlier tests share the proxy's per-minute generation budget, so wait it out rather than fail.
+  let response = await page.request.post("/api/jobs/image-create-batch", { data });
+  while (response.status() === 429) {
+    await page.waitForTimeout(Number(response.headers()["retry-after"] ?? 5) * 1000);
+    response = await page.request.post("/api/jobs/image-create-batch", { data });
+  }
+  expect(response.status()).toBe(202);
+  const { batchId, jobIds } = await response.json();
+  expect(jobIds).toHaveLength(3);
+  await page.goto(`/jobs?batch=${batchId}`);
+  const sequence = page.getByRole("region", { name: "Image sequence" });
+  await expect(sequence.locator("article")).toHaveCount(3);
+  for (const [index, prompt] of prompts.entries()) {
+    await expect(sequence.locator("article").nth(index)).toContainText(`Frame ${index + 1} of 3`);
+    await expect(sequence.locator("article").nth(index)).toContainText(prompt);
+  }
+  await expect(sequence.getByText("3 of 3 completed")).toBeVisible({ timeout: 20_000 });
+  await expect(sequence.getByRole("link", { name: "Open image" })).toHaveCount(3);
+  await page.getByRole("button", { name: "Clear finished" }).click();
+  await expect(page.getByText("This sequence is no longer listed.")).toBeVisible();
+});

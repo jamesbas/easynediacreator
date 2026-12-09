@@ -1,6 +1,6 @@
-import type { ImageCreateRequest } from "@/lib/requests";
-import { createJob } from "@/lib/runtime/job-registry";
+import type { ImageCreateRequest, ReferenceSelection } from "@/lib/requests";
 import { getModels } from "@/lib/runtime/model-cache";
+import type { ModelOption } from "@/lib/types";
 import { buildFluxKleinImageSettings } from "@/lib/wan-gp/adapters/flux-klein-image";
 import { buildFibo2ImageSettings } from "@/lib/wan-gp/adapters/fibo2-image";
 import { buildKrea2ImageSettings } from "@/lib/wan-gp/adapters/krea2-image";
@@ -9,15 +9,24 @@ import { getGenerationControls, validateGenerationControls } from "@/lib/wan-gp/
 import { summarizeGenerationSettings } from "@/lib/wan-gp/generation-summary";
 import { FLUX_KLEIN_IMAGE_PRESET, getImageFallbackResolutions } from "@/lib/wan-gp/image-presets";
 import { assertReferenceImagesAllowed } from "@/lib/wan-gp/reference-images";
-import { enqueueJob } from "./job-runner";
+import { forceSingleOutput } from "@/lib/wan-gp/settings-builder";
+import { admitJobs, type JobAdmission } from "./job-runner";
 import { applyLoraAccelerationPreset, resolveLoraPreset, validateModelLoras } from "./lora-service";
 import { resolveReferenceImagePaths } from "./reference-images";
 
-export async function createImage(request: ImageCreateRequest) {
-  const model = (await getModels()).find((candidate) => candidate.workflowType === "image-create" && candidate.key === request.modelKey);
+/** One model snapshot and one resolved reference set, shared by every image prepared from it. */
+export type ImageCreateContext = { model: ModelOption & { modelType: string }; references: string[] };
+
+export async function resolveImageCreateContext(selection: { modelKey: string } & ReferenceSelection): Promise<ImageCreateContext> {
+  const model = (await getModels()).find((candidate) => candidate.workflowType === "image-create" && candidate.key === selection.modelKey);
   if (!model?.modelType || model.availability !== "available") throw new Error("Selected image model is not available.");
-  const references = await resolveReferenceImagePaths(request);
+  const references = await resolveReferenceImagePaths(selection);
   assertReferenceImagesAllowed(model, references.length);
+  return { model: model as ImageCreateContext["model"], references };
+}
+
+/** Validates one request against the context and builds the exact WanGP settings, without touching the queue. */
+export function prepareImageCreate({ model, references }: ImageCreateContext, request: ImageCreateRequest, options: { singleOutput?: boolean } = {}): JobAdmission {
   const normalizedRequest = { ...request, loras: validateModelLoras(request.loras, model.loraCatalog) };
   const fluxPreset = model.logicalKey === "flux-klein-9b" ? FLUX_KLEIN_IMAGE_PRESET : undefined;
   const controlDefaults = fluxPreset ? { ...model.defaults, resolution: fluxPreset.defaultResolution, num_inference_steps: fluxPreset.defaultSteps } : model.defaults;
@@ -32,7 +41,16 @@ export async function createImage(request: ImageCreateRequest) {
       ? buildKrea2ImageSettings(normalizedRequest, model.defaults, model.schema, model.modelType)
       : buildFluxKleinImageSettings(normalizedRequest, model.defaults, model.schema, model.modelType, references);
   applyLoraAccelerationPreset(settings, preset, normalizedRequest.loras);
-  const job = createJob({ workflowType: "image-create", modelKey: request.modelKey, prompt: request.prompt, requestSnapshot: { workflowType: "image-create", request: normalizedRequest }, summary: summarizeGenerationSettings(model.displayName, settings) });
-  enqueueJob({ jobId: job.id, modelType: model.modelType, settings });
+  if (options.singleOutput) forceSingleOutput(settings, model.schema, model.defaults);
+  return {
+    job: { workflowType: "image-create", modelKey: request.modelKey, prompt: request.prompt, requestSnapshot: { workflowType: "image-create", request: normalizedRequest }, summary: summarizeGenerationSettings(model.displayName, settings) },
+    modelType: model.modelType,
+    settings,
+  };
+}
+
+export async function createImage(request: ImageCreateRequest) {
+  const context = await resolveImageCreateContext(request);
+  const [job] = admitJobs([prepareImageCreate(context, request)]);
   return job;
 }

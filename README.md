@@ -27,6 +27,7 @@ Powered by WanGP by DeepBeepMeep.
 - Combine acceleration presets with additional validated content LoRAs; preset LoRAs are applied first.
 - Save a private default character prompt and insert it into image prompts at the cursor.
 - Enhance any generation prompt through a language model running in LM Studio, written for the checkpoint that will render it.
+- Plan an **Image sequence** on Create Image: LM Studio drafts 2–10 ordered prompts from one concept, you review and edit them, and one approval queues one image per prompt with identical settings, rendered in order.
 - Follow, cancel, retry, clear, and reuse the settings of in-memory generation jobs.
 - Browse, download, reuse, and remove current-session outputs.
 
@@ -150,7 +151,8 @@ See [lora-classifier.md](lora-classifier.md) for the investigation, confidence m
 
 - Standard Qwen Image uses its discovered Guidance default and submits CFG explicitly.
 - Qwen Lightning/distilled recipes force CFG 1.
-- Flux.2 Klein image creation defaults to a verified low-memory recipe: `1024x1024`, 4 steps, and WanGP memory profile 4.5. Portrait and landscape options are also available.
+- Flux.2 Klein image creation defaults to `1024x1024` and 4 steps. The app applies the verified low-memory profile 4.5 only when the installed WanGP schema or defaults expose `override_profile`; otherwise WanGP retains its configured memory profile. Portrait and landscape options are also available.
+- Negative prompts are enabled only when the selected image checkpoint supports them. Klein KV disables the field and omits `negative_prompt` from Create and Edit submissions; standard Klein and other compatible checkpoints retain their negative prompts.
 - WanGP control/reference state inherited from its UI is cleared for text-to-image creation.
 - Image Edit offers a **Sharpen and Unblur** toggle for Qwen. It defaults the editable prompt to `unblur and upscale`, preserves the prior prompt for restoration when disabled, keeps the current step count, applies only `Qwen-Image-Edit-Unblur-Upscale_20.safetensors` at strength 1, and disallows Face Swap, acceleration presets, and all other LoRAs for that job.
 - Face Swap and Sharpen and Unblur accept up to 10 uploaded, dropped, or pasted source images. Each source is submitted as a separate job using the same selected preset, prompt, references, and inference settings. Standard image edits continue to accept one source image.
@@ -174,6 +176,19 @@ References: [WanGP Fibo contract and defaults](https://github.com/deepbeepmeep/W
 Completed, failed, and cancelled jobs provide **Reuse settings** on the Jobs page. It reopens the matching Create Image, Edit Image, or Create Video form with the saved prompt, model, generation controls, LoRAs, preset, and available source/reference uploads restored. If the saved model is no longer available, the form keeps the reusable values but requires another model before submission.
 
 Job request snapshots and upload handles are stored in memory, so setting reuse is available only until the app restarts or the finished job is cleared. Retry remains available for failed and cancelled jobs and immediately resubmits the saved request.
+
+### Image sequences
+
+Create Image has two modes. **Single image** is unchanged and is always where the form opens, including when reusing a job. **Image sequence** turns one concept into an ordered set of stills:
+
+1. Enter a **Concept**, choose **Images in sequence** (2–10, default 4, never more than `MAX_QUEUED_JOBS`), and click **Draft prompts**. LM Studio writes every frame in one completion for the selected checkpoint, repeating the subject, setting, camera and light in each standalone prompt while the action advances in order. Fibo frames come back as editable scene JSON (reference-conditioned caption JSON when references are attached).
+2. Review the numbered prompts: edit any of them, or move them up and down. Changing the concept, image count, model or references marks the draft stale until you draft again; changing LoRAs, strengths or sampling settings does not. **Draft again** asks before discarding your edits and keeps the previous draft if it fails.
+3. **Generate N images** is the approval. The server revalidates the whole set (blank, over-length, duplicate or malformed Fibo frames reject it, naming the frame), prepares every frame against one model and reference snapshot, then queues them together or not at all. Each frame is an ordinary single-image job with `count: 1`, and its output count is pinned to one even when the model's saved default is higher.
+4. Jobs opens on the sequence (`/jobs?batch=<id>`), showing completed frames out of the total and each frame with its prompt, status, output link, and the usual cancel, retry and reuse controls.
+
+Frames render strictly in order, at most one per sequence at a time, while unrelated jobs can still use any spare `MAX_ACTIVE_GENERATION_JOBS` slot. A failed or cancelled frame does not stop the others and can be retried on its own. If WanGP stops answering mid-frame, so that the frame's state is unknown, the remaining frames are cancelled and their queue places released; check the WanGP queue before retrying the affected frames. A sequence is cleared from Jobs only once all its frames have finished, and a resent approval with the same submission ID returns the original sequence rather than queueing it twice.
+
+An explicit seed is copied to every frame; a blank seed keeps WanGP's default. Shared descriptions, references on supported checkpoints, and a character or product LoRA all help continuity, but exact identity across independently rendered frames depends on the checkpoint.
 
 ### Video workflow controls
 
@@ -216,6 +231,8 @@ LM_STUDIO_CLI_TIMEOUT_MS=60000
 ```
 
 Set `LM_STUDIO_UNLOAD_BEFORE_GENERATION=false` on a machine with headroom for both, or one where the language model runs on different hardware. LM Studio reloads the model on the next enhancement by itself.
+
+The same setting marks the GPU as shared for **Image sequence** drafting. A draft holds the GPU for its LM Studio completion: renders wait until it finishes, enhancements started meanwhile are deferred, and a draft requested while a render, mask suggestion or enhancement is already running is refused as busy. Enhancement and drafting share one rate-limit budget.
 
 ### Local application settings
 

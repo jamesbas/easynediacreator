@@ -11,4 +11,9 @@ export function checkRateLimit(key: string, limit: number, windowMs: number, now
 }
 
 export function requestClientKey(request: Request) { return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local"; }
+
+/** Prompt enhancement and sequence drafting draw on one budget, since both occupy the same language model and GPU. */
+export const PROMPT_RATE_LIMIT = 20;
+export const PROMPT_RATE_WINDOW_MS = 60_000;
+export function promptRateKey(request: Request) { return `enhance:${requestClientKey(request)}`; }
 export function resetRateLimitsForTests() { store().clear(); }

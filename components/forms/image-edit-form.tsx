@@ -19,7 +19,7 @@ import { FaceMaskEditor } from "./face-mask-editor";
 import type { MaskSupport } from "@/lib/wan-gp/client";
 
 /** `maxReferenceImages` is the total `image_refs` budget; on Krea 2 the edited frame takes one of those slots. */
-type FormModel = { key: string; logicalKey: string; displayName: string; availability: string; capabilities: string[]; faceSwapKind?: FaceSwapKind; supportsMask?: boolean; maxReferenceImages?: number; maxReferenceImagesWithSource?: number; lockedGuidance?: number; controls: GenerationControls; loraCatalog: LoraCatalog; defaultLoras: { name: string; strength: number }[] };
+type FormModel = { key: string; logicalKey: string; displayName: string; availability: string; capabilities: string[]; supportsNegativePrompt: boolean; faceSwapKind?: FaceSwapKind; supportsMask?: boolean; maxReferenceImages?: number; maxReferenceImagesWithSource?: number; lockedGuidance?: number; controls: GenerationControls; loraCatalog: LoraCatalog; defaultLoras: { name: string; strength: number }[] };
 type AssetOption = { id: string; filename: string; contentUrl: string };
 type ReferenceFile = { id: string; file: File; preview: string };
 type SourceMask = { preview: string; blob?: Blob; uploadId?: string };
@@ -421,7 +421,7 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
             faceSwapGender,
             sharpenUnblur,
             prompt,
-            negativePrompt: fiboTurbo ? "" : data.get("negativePrompt"),
+            negativePrompt: selected?.supportsNegativePrompt && !fiboTurbo ? data.get("negativePrompt") : "",
             modelKey,
             resolution: data.get("resolution") || undefined,
             steps,
@@ -531,7 +531,8 @@ export function ImageEditForm({ models, assets, characters, defaultModel, prompt
         <textarea ref={promptRef} id="edit-prompt" name="prompt" required readOnly={faceSwap} rows={7} maxLength={4000} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Describe what should change and what should stay the same..." className="w-full rounded-md border border-[#b8beb7] bg-white p-4 leading-7 outline-none focus:border-[var(--teal)] read-only:bg-[#f1f0eb]" />
         {selected?.logicalKey === "fibo2-edit" && <FiboPromptHelp editing={fiboTurbo || !skipSource && sourceCount > 0 || referenceCount > 0} />}
         <label htmlFor="edit-negative-prompt" className="mb-2 mt-5 block text-sm font-bold">Negative prompt{fiboTurbo ? " (unused by Edit Turbo)" : ""}</label>
-        <textarea key={selected?.logicalKey === "fibo2-edit" ? "fibo" : "other"} id="edit-negative-prompt" name="negativePrompt" rows={4} maxLength={4000} disabled={fiboTurbo} defaultValue={initialRequest?.negativePrompt ?? (selected?.logicalKey === "fibo2-edit" ? "" : DEFAULT_NEGATIVE_PROMPT)} className="w-full rounded-md border border-[#b8beb7] bg-white p-4 text-sm leading-6 outline-none focus:border-[var(--teal)]" />
+        <textarea key={selected?.logicalKey === "fibo2-edit" ? "fibo" : "other"} id="edit-negative-prompt" name="negativePrompt" rows={4} maxLength={4000} disabled={fiboTurbo || !selected?.supportsNegativePrompt} defaultValue={initialRequest?.negativePrompt ?? (selected?.logicalKey === "fibo2-edit" ? "" : DEFAULT_NEGATIVE_PROMPT)} className="w-full rounded-md border border-[#b8beb7] bg-white p-4 text-sm leading-6 outline-none focus:border-[var(--teal)]" />
+        {selected && !selected.supportsNegativePrompt && !fiboTurbo && <p className="mt-2 text-xs text-[var(--muted)]">This model does not support negative prompts.</p>}
         {error && <p role="alert" className="mt-3 text-sm font-semibold text-[var(--accent)]">{error}</p>}
       </section>
     </div>

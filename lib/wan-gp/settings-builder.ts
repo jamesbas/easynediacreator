@@ -50,12 +50,35 @@ export function hasDiscoveredSetting(schema: Record<string, unknown>, defaults: 
   return candidates.some((candidate) => keys.has(candidate));
 }
 
+export function supportsNegativePrompt(schema: Record<string, unknown>, defaults: Record<string, unknown>) {
+  const modelDefinition = schema.model_def && typeof schema.model_def === "object" && !Array.isArray(schema.model_def) ? schema.model_def as Record<string, unknown> : {};
+  return modelDefinition.no_negative_prompt !== true && hasDiscoveredSetting(schema, defaults, ["negative_prompt"]);
+}
+
 export function setDiscoveredSetting(target: Record<string, unknown>, schema: Record<string, unknown>, defaults: Record<string, unknown>, modelType: string, candidates: string[], value: unknown, required = false) {
   if (value === undefined) return undefined;
   const key = candidates.find((candidate) => hasDiscoveredSetting(schema, defaults, [candidate])) ?? (modelType.endsWith("_fixture") ? candidates[0] : undefined);
   if (!key) { if (required) throw new Error(`The installed WanGP schema does not expose a supported ${candidates[0]} setting.`); return undefined; }
   target[key] = value;
   return key;
+}
+
+export function applyNegativePrompt(target: Record<string, unknown>, schema: Record<string, unknown>, defaults: Record<string, unknown>, modelType: string, negativePrompt: string) {
+  if (!supportsNegativePrompt(schema, defaults)) {
+    delete target.negative_prompt;
+    return;
+  }
+  setDiscoveredSetting(target, schema, defaults, modelType, ["negative_prompt"], negativePrompt, true);
+}
+
+/**
+ * Pins every output-count control the model advertises to one. The adapters
+ * leave a count of one unwritten, which would let a model default above one
+ * through; a sequence frame must return exactly one image.
+ */
+export function forceSingleOutput(target: Record<string, unknown>, schema: Record<string, unknown>, defaults: Record<string, unknown>) {
+  for (const key of ["count", "num_outputs", "batch_size"]) if (hasDiscoveredSetting(schema, defaults, [key])) target[key] = 1;
+  return target;
 }
 
 export function applyLoraSettings(target: Record<string, unknown>, schema: Record<string, unknown>, defaults: Record<string, unknown>, modelType: string, loras: LoraSelection[]) {
@@ -154,7 +177,7 @@ export function commonImageSettings(request: ImageCreateRequest, defaults: Recor
   }
   setDiscoveredSetting(settings, schema, defaults, modelType, ["prompt_enhancer"], "");
   setDiscoveredSetting(settings, schema, defaults, modelType, ["prompt", "text_prompt"], request.prompt, true);
-  setDiscoveredSetting(settings, schema, defaults, modelType, ["negative_prompt"], request.negativePrompt, true);
+  applyNegativePrompt(settings, schema, defaults, modelType, request.negativePrompt);
   setDiscoveredSetting(settings, schema, defaults, modelType, ["resolution", "size"], request.resolution);
   setDiscoveredSetting(settings, schema, defaults, modelType, ["seed"], request.seed);
   setDiscoveredSetting(settings, schema, defaults, modelType, ["guidance_scale"], request.guidanceScale, request.guidanceScale !== undefined);

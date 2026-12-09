@@ -109,7 +109,7 @@ function referenceDirective(count: number) {
  * writes a caption: an accurate description of the attached frame is not a
  * prompt for the clip that follows it.
  */
-const VISION_DIRECTIVE = "The images named below this message are attached and you can see them. Ground the rewrite in what they actually show — the setting, the people, their wardrobe, the props, the light and the framing — instead of inventing details or leaving them vague. Follow the stated role of each image; a reference is not a frame of the output. Do not caption the pictures back: what you return is the instruction for what to render, not a description of what is attached, and anything already fixed by an attached frame needs naming only where it bears on what changes.";
+export const VISION_DIRECTIVE = "The images named below this message are attached and you can see them. Ground the rewrite in what they actually show — the setting, the people, their wardrobe, the props, the light and the framing — instead of inventing details or leaving them vague. Follow the stated role of each image; a reference is not a frame of the output. Do not caption the pictures back: what you return is the instruction for what to render, not a description of what is attached, and anything already fixed by an attached frame needs naming only where it bears on what changes.";
 
 function buildSystemPrompt(input: EnhancePromptRequest, family: PromptFamily, mode: EnhancerMode, images: EnhancerImage[]) {
   const parts = [

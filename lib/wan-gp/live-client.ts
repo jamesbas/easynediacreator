@@ -6,7 +6,7 @@ import { z } from "zod";
 import fs from "node:fs/promises";
 import { config } from "@/lib/config";
 import { logger } from "@/lib/telemetry";
-import type { MaskSupport, WanGpClient, WanGpJobSnapshot } from "./client";
+import { WanGpToolError, type MaskSupport, type WanGpClient, type WanGpJobSnapshot } from "./client";
 import { assertPathInsideRoot, isPathInsideRoot } from "@/lib/security/path-policy";
 import { asyncGenerationAllowed, checkpointBasename, checkpointEntries, isCheckpointFile, isCompactV2ModelRecord, isTerminalGenerationResult, loadCheckpointIndex, normalizeV2Metadata, normalizeV2ModelRecord, parseV2TerminalResult, resolveV2OutputPath, waitSchemaAllowsAsync, type CheckpointIndex } from "./api-v2";
 import { availabilitySchema, mergeWanGpModelDefinition, modelListSchema, modelSummarySchema, parseLoraCatalog, parseLoraCatalogResponse, parseWanGpJobSnapshot, parseWanGpStructuredContent, parseWanGpTextContent, record } from "./schemas";
@@ -253,7 +253,7 @@ export class LiveWanGpClient implements WanGpClient {
     const result = toolResultSchema.parse(response);
     if (result.isError) {
       const details = result.content.filter((item) => item.type === "text" && item.text).map((item) => item.text).join(" ");
-      throw new Error(`WanGP tool ${toolName} failed${details ? `: ${details}` : "."}`);
+      throw new WanGpToolError(`WanGP tool ${toolName} failed${details ? `: ${details}` : "."}`);
     }
     if (result.structuredContent !== undefined) return parseWanGpStructuredContent(result.structuredContent);
     return parseWanGpTextContent(result.content);

@@ -10,9 +10,23 @@ import { FakeWanGpClient } from "@/lib/wan-gp/fake-client";
 import { setWanGpClientForTests } from "@/lib/wan-gp";
 import { FACE_SWAP_LORAS, FACE_SWAP_PROMPT, faceSwapPrompt } from "@/lib/face-swap-preset";
 import { SHARPEN_UNBLUR_LORA } from "@/lib/sharpen-unblur-preset";
+import { buildFluxKleinEditSettings } from "@/lib/wan-gp/adapters/flux-klein-edit";
 
 describe("image editing", () => {
   beforeEach(() => { resetJobsForTests(); resetOutputsForTests(); resetUploadsForTests(); clearModelCache(); setWanGpClientForTests(new FakeWanGpClient()); });
+  it("builds Klein KV edit settings without an unsupported negative prompt", () => {
+    const settings = buildFluxKleinEditSettings(
+      { prompt: "Make the mug blue", negativePrompt: "blurry", modelKey: "flux-klein-9b::flux2_klein_9b_kv", steps: 4, faceSwap: false, sharpenUnblur: false, loras: [], advanced: {} },
+      { prompt: "", image_refs: [], video_prompt_type: "", num_inference_steps: 4, activated_loras: [], loras_multipliers: "" },
+      { model_def: { no_negative_prompt: true } },
+      "flux2_klein_9b_kv",
+      "C:\\input\\mug.png",
+    );
+
+    expect(settings).toMatchObject({ prompt: "Make the mug blue", image_refs: ["C:\\input\\mug.png"], video_prompt_type: "KI", num_inference_steps: 4 });
+    expect(settings).not.toHaveProperty("negative_prompt");
+  });
+
   it("edits a validated uploaded image through the GPU queue", async () => {
     const client = new FakeWanGpClient(); setWanGpClientForTests(client);
     const buffer = await sharp({ create: { width: 64, height: 64, channels: 3, background: "#e3482d" } }).png().toBuffer();

@@ -11,8 +11,12 @@ export type GenerationSummary = {
   loras: Array<{ name: string; strength: string }>;
 };
 
+/** Membership of an image sequence; `index` is one-based and frames render in that order. */
+export type JobBatch = { id: string; index: number; total: number };
+
 export type RuntimeJob = {
   id: string;
+  batch?: JobBatch;
   wanGpJobId?: string;
   workflowType: WorkflowType;
   modelKey: string;

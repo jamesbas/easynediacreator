@@ -67,6 +67,7 @@ export class FakeWanGpClient implements WanGpClient {
       model_def: { resolutions, sample_solvers: sampleSolvers, ...(model.output === "video" ? { duration_slider: { min: 1, max: 20, increment: 1, default: 15 } } : /edit/.test(modelType) && ["qwen", "krea2"].includes(model.family) ? { inpaint_support: true, inpaint_video_prompt_type: "VAG", model_modes: { choices: [["Masked Denoising", 0], ["LoRA Inpainting", 1]] } } : {}) },
       setting_values: { sample_solver: { choices: sampleSolvers }, scheduler_type: { choices: [["Normal", "normal"], ["Karras", "karras"]] } },
       properties: {
+        ...(model.output === "image" ? { negative_prompt: { type: "string" } } : {}),
         num_inference_steps: { min: 1, max: 200, step: 1 },
         ...(supportsGuidance ? { guidance_scale: { min: 0, max: 30, step: 0.1 } } : {}),
         scheduler_type: { choices: [["Normal", "normal"], ["Karras", "karras"]] },

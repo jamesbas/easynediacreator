@@ -105,7 +105,7 @@ const projectedModelDefinitionKeys = [
   "duration_slider", "fps", "fps_slider", "frames_maximum", "frames_minimum", "frames_steps",
   "guidance_max_phases", "guidance_scale_slider", "guidance_slider", "inference_steps_slider",
   "resolutions", "resolutions_categories", "sample_solvers", "scheduler_names", "scheduler_types",
-  "schedulers", "steps_slider",
+  "schedulers", "steps_slider", "no_negative_prompt",
 ];
 
 export function mergeWanGpModelDefinition(schema: Record<string, unknown>, definition: Record<string, unknown>) {
