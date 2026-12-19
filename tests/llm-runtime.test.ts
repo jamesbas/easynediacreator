@@ -71,7 +71,7 @@ describe("evicting the language model before a render", () => {
     vi.resetModules();
     vi.stubEnv("LM_STUDIO_BASE_URL", "");
     const { isRuntimeControlEnabled, releaseGpuForGeneration } = await import("@/lib/services/llm-runtime");
-    expect(isRuntimeControlEnabled()).toBe(false);
+    await expect(isRuntimeControlEnabled()).resolves.toBe(false);
     await expect(releaseGpuForGeneration({ jobId: "job-1" })).resolves.toEqual([]);
     expect(cli.calls).toHaveLength(0);
   });
@@ -79,7 +79,7 @@ describe("evicting the language model before a render", () => {
   it("can be turned off without giving up prompt enhancement", async () => {
     residentModels("planner-27b");
     const { isRuntimeControlEnabled, releaseGpuForGeneration } = await loadService({ LM_STUDIO_UNLOAD_BEFORE_GENERATION: "false" });
-    expect(isRuntimeControlEnabled()).toBe(false);
+    await expect(isRuntimeControlEnabled()).resolves.toBe(false);
     await expect(releaseGpuForGeneration({ jobId: "job-1" })).resolves.toEqual([]);
     expect(cli.calls).toHaveLength(0);
   });
@@ -102,5 +102,49 @@ describe("evicting the language model before a render", () => {
     cli.state.error = new Error("Command failed: lms unload --all");
     await expect(releaseGpuForGeneration({ jobId: "job-2" })).resolves.toEqual([]);
     expect(cli.calls).toHaveLength(2);
+  });
+});
+
+describe("ending WanGP's engine before a render", () => {
+  /** A WanGP LLM server that has exited by the time anyone checks its PID. */
+  function wangpServer() {
+    const shutdowns: RequestInit[] = [];
+    let running = true;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path === "/health") {
+        if (!running) throw new TypeError("fetch failed");
+        return Response.json({ state: "ready", model: "wangp/qwen4_35b_a3b", error: "", pid: 2_147_483_000, activity: null, last: null });
+      }
+      if (path === "/shutdown") {
+        shutdowns.push(init ?? {});
+        running = false;
+        return Response.json({ state: "stopping" });
+      }
+      return Response.json({ data: [] });
+    }));
+    return shutdowns;
+  }
+
+  it("stops it even when LM Studio is not configured, and says it went", async () => {
+    const shutdowns = wangpServer();
+    vi.resetModules();
+    vi.stubEnv("LM_STUDIO_BASE_URL", "");
+    vi.stubEnv("PROMPT_ENHANCER_ENGINE", "wangp");
+    const { isRuntimeControlEnabled, releaseGpuForGeneration } = await import("@/lib/services/llm-runtime");
+
+    await expect(isRuntimeControlEnabled()).resolves.toBe(true);
+    await expect(releaseGpuForGeneration({ jobId: "job-1" })).resolves.toEqual(["wangp/qwen4_35b_a3b"]);
+    expect(shutdowns).toHaveLength(1);
+    expect(new Headers(shutdowns[0].headers).get("content-type")).toBe("application/json");
+    expect(cli.calls).toHaveLength(0);
+  });
+
+  it("leaves alone something else answering on its port", async () => {
+    residentModels();
+    const { releaseGpuForGeneration } = await loadService({ PROMPT_ENHANCER_ENGINE: "wangp" });
+    await expect(releaseGpuForGeneration({ jobId: "job-1" })).resolves.toEqual([]);
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/health"))).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/shutdown"))).toBe(false);
   });
 });

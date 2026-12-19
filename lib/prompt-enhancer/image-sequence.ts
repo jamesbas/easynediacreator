@@ -7,13 +7,17 @@ import { countReferences } from "@/lib/requests";
 import type { SavedLocation } from "@/lib/runtime/app-preferences";
 import { resolveImageCreateContext } from "@/lib/services/image-create-service";
 import { runPlanningGpuTask } from "@/lib/services/job-runner";
+import { wangpLlmSetupProblem } from "@/lib/services/wangp-llm";
 import { logger } from "@/lib/telemetry";
 import { exclusionDirective, imagePromptDirective } from "./directives";
 import { clampPrompt, VISION_DIRECTIVE } from "./enhance";
 import { familyOfModelType } from "./family";
 import { FIBO_CAPTION_DIRECTIVE, fiboCaptionShape, fiboEditShape } from "./fibo-prompt";
 import { resolveEnhancerImages } from "./images";
-import { completeJson, isPromptEnhancerConfigured, type EnhancerFailure } from "./lm-studio";
+import { completeJson, isPromptEnhancerConfigured } from "./client";
+import type { EnhancerFailure } from "./completion";
+import { getPromptEnhancerEngine } from "./engine-choice";
+import type { PromptEnhancerEngine } from "./engines";
 
 const imageId = z.string().uuid();
 
@@ -85,11 +89,18 @@ function locationLead(location: SavedLocation, frame: { viewpoint?: string; fill
   return composeLocationPrompt(location.description, viewpoint, frame.fills);
 }
 
-function failureMessage(reason: EnhancerFailure, detail: string, imageCount: number) {
+function failureMessage(reason: EnhancerFailure, detail: string, imageCount: number, engine: PromptEnhancerEngine) {
+  const timedOut = /timeout|timed out|aborted/i.test(detail);
+  if (engine === "wangp") {
+    if (reason === "not_configured") return `Drafting a sequence needs WanGP's engine, which cannot be started. ${detail} Single image still works without it.`.replace(/\s+/g, " ").trim();
+    if (reason === "request_failed") return timedOut
+      ? "WanGP's engine did not finish the draft in time. Try fewer images or raise WANGP_LLM_TIMEOUT_MS, then draft again."
+      : `WanGP's engine could not draft the sequence (${detail.slice(0, 300)}). Check Settings → Prompt enhancer, then draft again.`;
+  }
   switch (reason) {
-    case "not_configured": return "Drafting a sequence needs LM Studio. Set LM_STUDIO_BASE_URL to your LM Studio server; Single image still works without it.";
-    case "no_model": return "No model is loaded in LM Studio. Load one, or pin it with LM_STUDIO_MODEL, then draft again.";
-    case "request_failed": return /timeout|timed out|aborted/i.test(detail)
+    case "not_configured": return "Drafting a sequence needs LM Studio. Set LM_STUDIO_BASE_URL to your LM Studio server, or choose WanGP's engine in Settings; Single image still works without it.";
+    case "no_model": return "No model is loaded in LM Studio. Load one, or choose one in Settings, then draft again.";
+    case "request_failed": return timedOut
       ? "LM Studio did not finish the draft in time. Try fewer images or raise LM_STUDIO_TIMEOUT_MS, then draft again."
       : `LM Studio could not be reached (${detail.slice(0, 200)}). Check that it is running, then draft again.`;
     case "schema_mismatch": return `The language model did not return exactly ${imageCount} usable prompts (${detail}). Draft again.`;
@@ -103,7 +114,8 @@ function failureMessage(reason: EnhancerFailure, detail: string, imageCount: num
  * prompts go back to the user for review and approval.
  */
 export async function draftImageSequence(input: ImageSequenceDraftRequest) {
-  if (!isPromptEnhancerConfigured()) throw new ImageSequenceDraftError(failureMessage("not_configured", "", input.imageCount), 501);
+  const { engine } = await getPromptEnhancerEngine();
+  if (!(await isPromptEnhancerConfigured())) throw new ImageSequenceDraftError(failureMessage("not_configured", engine === "wangp" ? wangpLlmSetupProblem() ?? "" : "", input.imageCount, engine), 501);
   const limit = sequenceImageLimit(config.MAX_QUEUED_JOBS);
   if (limit < SEQUENCE_MIN_IMAGES) throw new ImageSequenceDraftError(`Image sequences need room for at least ${SEQUENCE_MIN_IMAGES} queued jobs. Raise MAX_QUEUED_JOBS to use them.`, 409);
   if (input.imageCount > limit) throw new ImageSequenceDraftError(`Choose at most ${limit} images; the job queue holds ${config.MAX_QUEUED_JOBS}.`, 400);
@@ -168,7 +180,7 @@ export async function draftImageSequence(input: ImageSequenceDraftRequest) {
     jsonSchema: z.toJSONSchema(schema),
     images,
   }));
-  if (!result.ok) throw new ImageSequenceDraftError(failureMessage(result.reason, result.detail, count), result.reason === "not_configured" ? 501 : 502);
+  if (!result.ok) throw new ImageSequenceDraftError(failureMessage(result.reason, result.detail, count, engine), result.reason === "not_configured" ? 501 : 502);
 
   const frames = result.value.frames as { prompt?: string; caption?: unknown; viewpoint?: string; fills?: Record<string, string> }[];
   const prompts = fibo

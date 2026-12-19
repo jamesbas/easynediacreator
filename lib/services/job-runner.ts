@@ -16,9 +16,11 @@ type RunnerState = {
   easyMediaRunning?: number;
   easyMediaRecipes?: Map<string, QueueItem>;
   easyMediaMaskRunning?: boolean;
-  /** A sequence draft holds the shared GPU for its LM Studio completion. */
+  /** A sequence draft holds the shared GPU for its language-model completion. */
   easyMediaPlanningRunning?: boolean;
   easyMediaEnhancing?: number;
+  /** Enhancements that hold the GPU because their engine (WanGP's own) shares it with renders. */
+  easyMediaGpuEnhancing?: number;
   easyMediaPlanningWaiters?: Array<() => void>;
   /** Sequences with a frame in flight; each may hold at most one generation slot. */
   easyMediaActiveBatches?: Set<string>;
@@ -86,7 +88,7 @@ export function admitJobs(admissions: JobAdmission[], batchId?: string): Runtime
   return jobs;
 }
 
-function gpuReserved() { return Boolean(state.easyMediaMaskRunning || state.easyMediaPlanningRunning); }
+function gpuReserved() { return Boolean(state.easyMediaMaskRunning || state.easyMediaPlanningRunning || (state.easyMediaGpuEnhancing ?? 0) > 0); }
 
 /**
  * Fills free generation slots with the earliest eligible jobs. A sequence frame
@@ -164,7 +166,7 @@ function stopUnstartedFrames(batchId: string, failedIndex: number) {
 }
 
 export async function runMaskGpuTask<T>(work: () => Promise<T>): Promise<T> {
-  if (state.easyMediaMaskRunning || state.easyMediaPlanningRunning || (state.easyMediaRunning ?? 0) > 0) throw new GpuBusyError("The GPU is busy. Wait for active generation or mask suggestions to finish, then try again.");
+  if (state.easyMediaMaskRunning || state.easyMediaPlanningRunning || (state.easyMediaGpuEnhancing ?? 0) > 0 || (state.easyMediaRunning ?? 0) > 0) throw new GpuBusyError("The GPU is busy. Wait for active generation, mask suggestions or prompt rewriting to finish, then try again.");
   state.easyMediaMaskRunning = true;
   try {
     await releaseGpuForGeneration({ jobId: `mask-${crypto.randomUUID()}` });
@@ -176,13 +178,13 @@ export async function runMaskGpuTask<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Holds the GPU for a sequence draft on installs where LM Studio and WanGP
- * share it (identified by the unload-before-generation setting). Renders wait
- * until the draft finishes; a draft is refused rather than queued when the GPU
- * is already in use.
+ * Holds the GPU for a sequence draft on installs where the language model and
+ * WanGP share it (identified by the unload-before-generation setting, or by
+ * choosing WanGP's own engine). Renders wait until the draft finishes; a draft
+ * is refused rather than queued when the GPU is already in use.
  */
 export async function runPlanningGpuTask<T>(work: () => Promise<T>): Promise<T> {
-  if (!isRuntimeControlEnabled()) return work();
+  if (!(await isRuntimeControlEnabled())) return work();
   if (state.easyMediaMaskRunning || state.easyMediaPlanningRunning || (state.easyMediaRunning ?? 0) > 0 || (state.easyMediaEnhancing ?? 0) > 0) {
     throw new GpuBusyError("The GPU is busy with a render, a mask suggestion or another prompt request. Wait for it to finish, then draft again.");
   }
@@ -196,15 +198,32 @@ export async function runPlanningGpuTask<T>(work: () => Promise<T>): Promise<T> 
   }
 }
 
-/** Counts an enhancement as GPU work, waiting first for any sequence draft that holds the GPU. */
-export async function trackPromptEnhancement<T>(work: () => Promise<T>): Promise<T> {
+/**
+ * Counts an enhancement as GPU work, waiting first for any sequence draft that holds the GPU.
+ *
+ * With `holdGpu` — WanGP's own engine, which a render would stop mid-answer to
+ * free the card — the enhancement also reserves the GPU the way a draft does:
+ * it is refused while a render or mask suggestion runs, and renders wait for it.
+ */
+export async function trackPromptEnhancement<T>(work: () => Promise<T>, options: { holdGpu?: boolean } = {}): Promise<T> {
   while (state.easyMediaPlanningRunning) await new Promise<void>((resolve) => { (state.easyMediaPlanningWaiters ??= []).push(resolve); });
+  if (options.holdGpu && (state.easyMediaMaskRunning || (state.easyMediaRunning ?? 0) > 0)) throw new GpuBusyError("The GPU is busy with a render or a mask suggestion. Wait for it to finish, then enhance again.");
   state.easyMediaEnhancing = (state.easyMediaEnhancing ?? 0) + 1;
+  if (options.holdGpu) state.easyMediaGpuEnhancing = (state.easyMediaGpuEnhancing ?? 0) + 1;
   try {
     return await work();
   } finally {
     state.easyMediaEnhancing = Math.max(0, (state.easyMediaEnhancing ?? 1) - 1);
+    if (options.holdGpu) {
+      state.easyMediaGpuEnhancing = Math.max(0, (state.easyMediaGpuEnhancing ?? 1) - 1);
+      processQueue();
+    }
   }
+}
+
+/** Whether a render, mask suggestion, draft or GPU-holding rewrite is using the card right now. */
+export function isGpuBusy() {
+  return Boolean(state.easyMediaMaskRunning || state.easyMediaPlanningRunning || (state.easyMediaGpuEnhancing ?? 0) > 0 || (state.easyMediaRunning ?? 0) > 0);
 }
 
 async function poll(jobId: string, wanGpJobId: string) {
@@ -281,6 +300,7 @@ export function resetJobRunnerForTests() {
   state.easyMediaMaskRunning = false;
   state.easyMediaPlanningRunning = false;
   state.easyMediaEnhancing = 0;
+  state.easyMediaGpuEnhancing = 0;
   state.easyMediaPlanningWaiters = [];
   state.easyMediaActiveBatches = new Set();
   state.easyMediaSubmitting = new Set();

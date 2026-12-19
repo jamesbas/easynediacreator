@@ -9,7 +9,7 @@ import { getGenerationControls } from "@/lib/wan-gp/generation-controls";
 import { getImageFallbackResolutions } from "@/lib/wan-gp/image-presets";
 import { lockedGuidanceScale } from "@/lib/wan-gp/image-guidance";
 import { referenceImageLimit } from "@/lib/wan-gp/reference-images";
-import { isPromptEnhancerConfigured } from "@/lib/prompt-enhancer/lm-studio";
+import { isPromptEnhancerConfigured } from "@/lib/prompt-enhancer/client";
 import { getFaceSwapKind } from "@/lib/face-swap-preset";
 import { inpaintingMode } from "@/lib/wan-gp/image-mask";
 import { supportsNegativePrompt } from "@/lib/wan-gp/settings-builder";
@@ -24,5 +24,5 @@ export default async function EditImagePage({ searchParams }: { searchParams: Pr
   const { source, fromJob } = await searchParams;
   const snapshot = fromJob ? getJob(fromJob)?.requestSnapshot : undefined;
   const initialRequest = snapshot?.workflowType === "image-edit" ? snapshot.request : undefined;
-  return <><PageHeader eyebrow="Image Studio" title="Edit an image" description="Upload an image or choose an output, then describe the change you want." /><ImageEditForm models={models} assets={assets} characters={characterSummaries(preferences.characters)} locations={locationSummaries(preferences.locations)} defaultModel={config.DEFAULT_IMAGE_EDIT_MODEL} promptEnhancerEnabled={isPromptEnhancerConfigured()} initialAssetId={assets.some((asset) => asset.id === source) ? source : undefined} initialRequest={initialRequest} /></>;
+  return <><PageHeader eyebrow="Image Studio" title="Edit an image" description="Upload an image or choose an output, then describe the change you want." /><ImageEditForm models={models} assets={assets} characters={characterSummaries(preferences.characters)} locations={locationSummaries(preferences.locations)} defaultModel={config.DEFAULT_IMAGE_EDIT_MODEL} promptEnhancerEnabled={await isPromptEnhancerConfigured()} initialAssetId={assets.some((asset) => asset.id === source) ? source : undefined} initialRequest={initialRequest} /></>;
 }

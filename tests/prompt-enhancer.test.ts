@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { clampPrompt } from "@/lib/prompt-enhancer/enhance";
 import { familyOfModelType, hasNativeAudio, supportsNegativePrompt } from "@/lib/prompt-enhancer/family";
 import { h3Mode, isH3Prompt, markDialogue, ref2vaFallbackDeclarations, ref2vaPictureRoles, renderH3Prompt, renderRef2vaPrompt, stripH3Envelope, usesH3PromptFormat, usesRef2vaPromptFormat } from "@/lib/prompt-enhancer/h3-prompt";
-import { extractJson } from "@/lib/prompt-enhancer/lm-studio";
+import { extractJson } from "@/lib/prompt-enhancer/completion";
 import { imagePromptDirective, videoPromptDirective } from "@/lib/prompt-enhancer/directives";
 
 describe("which family a checkpoint is written for", () => {

@@ -41,6 +41,30 @@ const envSchema = z.object({
   LM_STUDIO_CLI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300_000).default(60_000),
   /** Planning and generation want the same GPU, so the language model is evicted before a render. */
   LM_STUDIO_UNLOAD_BEFORE_GENERATION: booleanFromEnv.default(true),
+  /** Which language model rewrites prompts until one is chosen in Settings. */
+  PROMPT_ENHANCER_ENGINE: z.enum(["lm-studio", "wangp"]).default("lm-studio"),
+  /** WanGP's own language-model engine, served by `wangp-llm-server` on loopback. */
+  WANGP_LLM_URL: z.string().url().default("http://127.0.0.1:7868"),
+  /** WanGP's app folder, the one holding `wgp.py`; its venv Python runs the server. */
+  WANGP_LLM_APP_DIR: z.preprocess(blankToUndefined, z.string().min(1).default("C:\\pinokio\\api\\wan.git\\app")),
+  WANGP_LLM_PYTHON: optionalPath,
+  WANGP_LLM_SERVER_SCRIPT: optionalPath,
+  /** Passed to a spawned process as an argument, so it may not look like a flag. */
+  WANGP_LLM_ENGINE: z.string().regex(/^[A-Za-z0-9_]+$/, "WANGP_LLM_ENGINE must be an engine name such as qwen4_35b_a3b.").default("qwen4_35b_a3b"),
+  /** Empty uses WanGP's own setting, except Qwen4, which only ships IQ4_XS, NVFP4 and IQ2_XS experts. */
+  WANGP_LLM_QUANTIZATION: z.string().regex(/^[A-Za-z0-9_]*$/, "WANGP_LLM_QUANTIZATION must be a quantization name such as gguf_iq4_xs.").default(""),
+  WANGP_LLM_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.7),
+  /** The answer's budget; the server's KV cache is sized for this plus the thinking budget. */
+  WANGP_LLM_MAX_TOKENS: z.coerce.number().int().min(256).max(32_768).default(8192),
+  /** Thinking tokens before the engine is told to answer; 0 turns thinking off. */
+  WANGP_LLM_THINKING_BUDGET: z.coerce.number().int().min(0).max(32_768).default(0),
+  /** One completion, after the model has loaded. */
+  WANGP_LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).max(900_000).default(300_000),
+  /** A cold first load reads 10-20 GB of weights. */
+  WANGP_LLM_START_TIMEOUT_MS: z.coerce.number().int().min(10_000).max(3_600_000).default(600_000),
+  /** The server exits after this long unused, so a forgotten model cannot hold the GPU; 0 never. */
+  WANGP_LLM_IDLE_EXIT_SECONDS: z.coerce.number().int().min(0).max(86_400).default(1200),
+  WANGP_LLM_LOG_PATH: optionalPath,
   MAX_ACTIVE_GENERATION_JOBS: z.coerce.number().int().min(1).max(4).default(1),
   MAX_QUEUED_JOBS: z.coerce.number().int().min(1).max(100).default(20),
   MAX_IMAGE_UPLOAD_MB: z.coerce.number().positive().max(100).default(25),

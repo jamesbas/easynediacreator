@@ -144,7 +144,7 @@ describe("Create Image sequence mode", () => {
     expect(screen.getByLabelText("Concept")).toHaveValue("A dark blue coupe pulls up to a stop sign.");
   });
 
-  it("explains when sequences are unavailable or drafting needs LM Studio", () => {
+  it("explains when sequences are unavailable or drafting needs a prompt engine", () => {
     const { unmount } = renderForm({ sequenceLimit: 1, maxQueuedJobs: 1 });
     expect(screen.getByRole("radio", { name: "Image sequence" })).toBeDisabled();
     expect(screen.getByText(/Image sequence is unavailable: the job queue holds 1 job/)).toBeInTheDocument();
@@ -152,7 +152,7 @@ describe("Create Image sequence mode", () => {
     renderForm({ promptEnhancerEnabled: false });
     fireEvent.click(screen.getByRole("radio", { name: "Image sequence" }));
     fireEvent.change(screen.getByLabelText("Concept"), { target: { value: "Idea." } });
-    expect(screen.getByText(/Drafting prompts requires LM Studio/)).toBeInTheDocument();
+    expect(screen.getByText(/Drafting prompts requires a prompt engine/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Draft prompts" })).toBeDisabled();
   });
 });

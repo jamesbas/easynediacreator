@@ -174,6 +174,20 @@ describe("drafting on a shared GPU", () => {
     finish();
     await enhancing;
   });
+
+  it("holds renders while a rewrite on WanGP's engine runs, and refuses one during a render", async () => {
+    const env = await setup();
+    let finish!: () => void;
+    const enhancing = env.runner.trackPromptEnhancement(() => new Promise<void>((resolve) => { finish = resolve; }), { holdGpu: true });
+    const { createImage } = await import("@/lib/services/image-create-service");
+    await createImage({ prompt: "Waits for the rewrite", negativePrompt: "", modelKey: "qwen-image", count: 1, steps: 20, loras: [], advanced: {} });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(env.client.getLastSubmissionForTests()).toBeUndefined();
+    finish();
+    await enhancing;
+    await vi.waitFor(() => expect(env.client.getLastSubmissionForTests()?.settings.prompt).toBe("Waits for the rewrite"));
+    await expect(env.runner.trackPromptEnhancement(async () => "late", { holdGpu: true })).rejects.toBeInstanceOf(env.runner.GpuBusyError);
+  });
 });
 
 describe("image sequence draft route", () => {

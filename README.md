@@ -215,21 +215,41 @@ On Create Image and Edit Image, **Insert location** picks the location and viewp
 
 ### Prompt enhancement
 
-Every prompt box on Create Image, Edit Image, and Create Video carries an **Enhance prompt** button. It sends the current prompt to a language model running locally in LM Studio (or any OpenAI-compatible server), replaces the prompt with the rewrite, and offers **Undo** to put the original back. The button is hidden entirely until a server is named:
+Every prompt box on Create Image, Edit Image, and Create Video carries an **Enhance prompt** button. It sends the current prompt to a local language model — LM Studio (or any OpenAI-compatible server), or WanGP's own engine (below) — replaces the prompt with the rewrite, and offers **Undo** to put the original back. With LM Studio, the button is hidden entirely until a server is named:
 
 ```env
 LM_STUDIO_BASE_URL=http://127.0.0.1:1234/v1
-# Empty asks LM Studio which model is currently loaded.
+# Optional fallback; Settings overrides it. Empty asks LM Studio which model is loaded.
 LM_STUDIO_MODEL=
 LM_STUDIO_MAX_TOKENS=8000
 LM_STUDIO_TIMEOUT_MS=240000
 ```
+
+Pick the model under **Settings → Prompt enhancer model**. The dropdown lists every chat model LM Studio has downloaded (embedding models are left out), marked vision or text only and whether it is loaded right now; **Refresh list** re-reads it after you download another. The choice is saved in `data/app-preferences.json` and takes effect on the next enhancement, with no restart. **Automatic** uses whichever model LM Studio currently has loaded. `LM_STUDIO_MODEL` applies only until a choice is saved in Settings.
 
 Nothing leaves the machine: the rewrite is another local model call, and the prompt is never logged.
 
 The rewrite is written for the checkpoint that will render it, because the families disagree about what a good prompt is. FLUX and Krea have no dependable negative prompt, so exclusions are rewritten as the thing to render instead; Qwen is literal about structure and quoted lettering; Wan wants motion plus camera and little else; LTX wants one flowing present-tense paragraph and writes its own soundtrack from it. MiniMax H3 takes a labelled envelope rather than prose, so an H3 rewrite comes back as its published `integrated_multimodal_description` / `overall_soundscape` / `non_diegetic_music` structure with the alignment line that says where each supplied keyframe lands in time. Speech is tagged the way H3's guide requires, since an untagged quotation inside that format is description rather than a line to perform. An unrecognised checkpoint gets no family guidance at all — a prompt written for one model and rendered by another is worse than a neutral one.
 
 A reasoning model spends `LM_STUDIO_MAX_TOKENS` on thinking before it emits any content, so a budget that looks generous for the answer can still truncate it. Response format is negotiated once per process down `json_schema` → `json_object` → plain text; LM Studio accepts the first and last and refuses the middle one.
+
+#### WanGP's own engine
+
+Instead of LM Studio, prompts can be rewritten by WanGP's own language models — the ones behind Deepy and its prompt enhancer (Qwen4 35B-A3B, Qwen3.8 27B/9B, Inkling 2 Mini and others). They reuse the weights WanGP already downloaded and run on WanGP's single-GPU harness (expert placement by usage, speculative decoding, CUDA graphs), which is typically several times faster than LM Studio on the same card. Choose **WanGP's engine** under **Settings → Prompt enhancer**, then pick the model; the choice is saved in `data/app-preferences.json` and overrides `PROMPT_ENHANCER_ENGINE` and `WANGP_LLM_ENGINE`.
+
+```env
+PROMPT_ENHANCER_ENGINE=wangp
+WANGP_LLM_APP_DIR=C:\pinokio\api\wan.git\app
+WANGP_LLM_ENGINE=qwen4_35b_a3b
+```
+
+Prerequisites: WanGP installed on this machine, and the model downloaded once in WanGP (**Configuration → Deepy / Prompt Enhancer**); otherwise the first load downloads it. Qwen4 loads its `gguf_iq4_xs` build unless `WANGP_LLM_QUANTIZATION` names another, because WanGP's own setting may name a Qwen3.8 file Qwen4 does not ship.
+
+How it runs: [`wangp-llm-server/`](wangp-llm-server/) is a small Python server that imports WanGP's own modules and serves an OpenAI-compatible API on `127.0.0.1:7868`. EasyMediaGen starts it with WanGP's venv Python on the first rewrite (a cold load reads 10-20 GB and takes from tens of seconds to a few minutes; the first answer after that spends a few more seconds warming up), or ahead of time with **Load** in Settings. It is spawned detached, so restarting EasyMediaGen keeps a loaded model, and it exits by itself after `WANGP_LLM_IDLE_EXIT_SECONDS` unused. Ending the process is its unload: it is stopped before every render and mask suggestion, and LM Studio is emptied before it loads, since two planning-sized models do not fit on one card. While a rewrite runs on it, renders wait, and a rewrite requested during a render is refused as busy. The Enhance and Draft buttons show what it is doing (loading, reading the prompt, tokens per second) for anything slower than a second.
+
+The engine has no grammar-constrained output, so replies are requested as `json_object`, unwrapped from fences and `<think>` blocks, repaired where a key lost its quotes or a comma trails, and asked for once more when still malformed (never after a timeout or a reply cut short by `WANGP_LLM_MAX_TOKENS`). Pictures go through WanGP's vision path, which answers greedily without thinking; if it fails, the rewrite falls back to text alone. `WANGP_LLM_THINKING_BUDGET` gives text rewrites a thinking budget, off by default.
+
+The server reaches into WanGP's internals rather than a published API, so a WanGP update can break it. A failed load shows its Python error in Settings and in the log (`%TEMP%\easy-media-wangp-llm.log` by default); switch back to LM Studio while it is fixed. Run `wangp-llm-server\Start-WanGP-LLM-Server.cmd` to watch it load by hand, and `python -m unittest discover -s wangp-llm-server/tests` to check its HTTP contract without WanGP or a GPU. [`wangp-slm-use.md`](wangp-slm-use.md) covers the design and what to compare after a WanGP update.
 
 #### Freeing the GPU before a render
 
@@ -244,9 +264,9 @@ LM_STUDIO_CLI_PATH=lms
 LM_STUDIO_CLI_TIMEOUT_MS=60000
 ```
 
-Set `LM_STUDIO_UNLOAD_BEFORE_GENERATION=false` on a machine with headroom for both, or one where the language model runs on different hardware. LM Studio reloads the model on the next enhancement by itself.
+Set `LM_STUDIO_UNLOAD_BEFORE_GENERATION=false` on a machine with headroom for both, or one where the language model runs on different hardware. LM Studio reloads the model on the next enhancement by itself. The same setting governs WanGP's own engine, which is ended before every render whichever engine is selected, since switching engines can leave it loaded.
 
-The same setting marks the GPU as shared for **Image sequence** drafting. A draft holds the GPU for its LM Studio completion: renders wait until it finishes, enhancements started meanwhile are deferred, and a draft requested while a render, mask suggestion or enhancement is already running is refused as busy. Enhancement and drafting share one rate-limit budget.
+The same setting marks the GPU as shared for **Image sequence** drafting (always, when WanGP's engine is selected). A draft holds the GPU for its language-model completion: renders wait until it finishes, enhancements started meanwhile are deferred, and a draft requested while a render, mask suggestion or enhancement is already running is refused as busy. Enhancement and drafting share one rate-limit budget.
 
 ### Local application settings
 

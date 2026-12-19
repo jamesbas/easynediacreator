@@ -6,6 +6,7 @@ import type { CharacterSummary } from "@/lib/character-prompt";
 import { MAX_SEQUENCE_CONCEPT_CHARS } from "@/lib/image-sequence";
 import type { LinkedLora, LocationSummary } from "@/lib/location-prompt";
 import { InsertCharacterButton } from "./insert-character-button";
+import { usePromptEngineActivity } from "./use-prompt-engine-activity";
 
 export type SequenceSummaryItem = { label: string; value: string };
 
@@ -48,6 +49,7 @@ export function ImageSequenceEditor({ concept, onConceptChange, imageCount, onIm
   const described = locations.filter((location) => location.description.trim() || location.viewpoints.length);
   const location = described.find((candidate) => candidate.id === locationId);
   const conceptRef = useRef<HTMLTextAreaElement>(null);
+  const engineStatus = usePromptEngineActivity(drafting);
   return <div className="space-y-5">
     <div>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
@@ -71,7 +73,8 @@ export function ImageSequenceEditor({ concept, onConceptChange, imageCount, onIm
       <button type="button" onClick={onDraft} disabled={drafting || Boolean(draftDisabledReason) || !concept.trim()} aria-busy={drafting} className={buttonClass}><ListOrdered size={16} />{drafting ? "Drafting..." : prompts ? "Draft again" : "Draft prompts"}</button>
     </div>
     {location && <p className="-mt-2 text-xs leading-5 text-[var(--muted)]">{location.viewpoints.length ? "The planner picks a viewpoint for each frame; its framing line, the base description and its extra detail lead that frame's prompt." : "The base description leads every frame's prompt."}</p>}
-    {!enhancerEnabled && <p className="text-sm text-[var(--accent)]">Drafting prompts requires LM Studio. Set LM_STUDIO_BASE_URL to your LM Studio server to use Image sequence; Single image works without it.</p>}
+    {engineStatus && <p role="status" className="-mt-2 font-mono text-[0.68rem] text-[var(--muted)]">{engineStatus}</p>}
+    {!enhancerEnabled && <p className="text-sm text-[var(--accent)]">Drafting prompts requires a prompt engine. Set LM_STUDIO_BASE_URL to your LM Studio server, or choose WanGP&apos;s engine under Settings → Prompt enhancer, to use Image sequence; Single image works without it.</p>}
     {enhancerEnabled && draftDisabledReason && <p className="text-sm text-[var(--muted)]">{draftDisabledReason}</p>}
     {prompts && <section aria-label="Sequence prompts" className="space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="text-sm font-bold">Prompts, in order</h2>{writerModel && <span className="font-mono text-[0.68rem] text-[var(--muted)]">Drafted by {writerModel}</span>}</div>

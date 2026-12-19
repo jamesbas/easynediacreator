@@ -1,12 +1,16 @@
 import { z } from "zod";
 import { getModels } from "@/lib/runtime/model-cache";
+import { wangpLlmSetupProblem } from "@/lib/services/wangp-llm";
 import { logger } from "@/lib/telemetry";
 import { exclusionDirective, imagePromptDirective, videoPromptDirective } from "./directives";
 import { familyOfModelType, type PromptFamily } from "./family";
 import { FIBO_CAPTION_DIRECTIVE, fiboCaptionShape, fiboEditShape } from "./fibo-prompt";
 import { appendAudioProse, isH3Prompt, ref2vaFallbackDeclarations, renderH3Prompt, renderRef2vaPrompt, stripH3Envelope, usesH3PromptFormat, usesRef2vaPromptFormat } from "./h3-prompt";
 import { resolveEnhancerImages, type EnhancerImage } from "./images";
-import { completeJson, isPromptEnhancerConfigured, type EnhancerFailure } from "./lm-studio";
+import { completeJson, isPromptEnhancerConfigured } from "./client";
+import type { EnhancerFailure } from "./completion";
+import { getPromptEnhancerEngine } from "./engine-choice";
+import type { PromptEnhancerEngine } from "./engines";
 
 export const MAX_ENHANCED_PROMPT_CHARS = 4000;
 /** Leaves room for H3's alignment line and three field labels inside the limit. */
@@ -149,17 +153,22 @@ export function clampPrompt(text: string, limit = MAX_ENHANCED_PROMPT_CHARS) {
 }
 
 const FAILURE_MESSAGES: Record<EnhancerFailure, string> = {
-  not_configured: "Prompt enhancement is not configured. Set LM_STUDIO_BASE_URL to your LM Studio server.",
-  no_model: "No model is loaded in LM Studio. Load one, or pin it with LM_STUDIO_MODEL.",
+  not_configured: "Prompt enhancement is not configured. Set LM_STUDIO_BASE_URL to your LM Studio server, or choose WanGP's engine in Settings.",
+  no_model: "No model is loaded in LM Studio. Load one, or choose one in Settings.",
   request_failed: "LM Studio could not be reached.",
   empty_response: "The language model returned nothing.",
   unparseable_json: "The language model did not answer in the expected format.",
   schema_mismatch: "The language model answered in the wrong shape.",
 };
 
+const WANGP_FAILURE_MESSAGES: Partial<Record<EnhancerFailure, string>> = {
+  not_configured: "WanGP's engine is selected in Settings but cannot be started.",
+  request_failed: "WanGP's engine could not answer.",
+};
+
 export class PromptEnhancementError extends Error {
-  constructor(readonly reason: EnhancerFailure, detail: string) {
-    super(`${FAILURE_MESSAGES[reason]} ${detail}`.trim());
+  constructor(readonly reason: EnhancerFailure, detail: string, engine: PromptEnhancerEngine = "lm-studio") {
+    super(`${(engine === "wangp" ? WANGP_FAILURE_MESSAGES[reason] : undefined) ?? FAILURE_MESSAGES[reason]} ${detail}`.trim());
   }
 }
 
@@ -176,7 +185,8 @@ async function resolveModelType(workflowType: EnhancePromptRequest["workflowType
 }
 
 export async function enhancePrompt(input: EnhancePromptRequest) {
-  if (!isPromptEnhancerConfigured()) throw new PromptEnhancementError("not_configured", "");
+  const { engine } = await getPromptEnhancerEngine();
+  if (!(await isPromptEnhancerConfigured())) throw new PromptEnhancementError("not_configured", engine === "wangp" ? wangpLlmSetupProblem() ?? "" : "", engine);
   const modelType = await resolveModelType(input.workflowType, input.modelKey);
   const family = familyOfModelType(modelType);
   const mode: EnhancerMode = input.workflowType !== "video-create" ? "plain" : usesRef2vaPromptFormat(family) ? "reference" : family === "minimax" ? "layered" : "plain";
@@ -202,7 +212,7 @@ export async function enhancePrompt(input: EnhancePromptRequest) {
       jsonSchema: z.toJSONSchema(schema),
       images,
     });
-    if (!result.ok) throw new PromptEnhancementError(result.reason, result.detail);
+    if (!result.ok) throw new PromptEnhancementError(result.reason, result.detail, engine);
     const prompt = JSON.stringify(result.value, null, 2);
     if (prompt.length > MAX_ENHANCED_PROMPT_CHARS) throw new PromptEnhancementError("schema_mismatch", "The Fibo caption exceeds 4000 characters. Shorten the request and retry; JSON cannot be safely truncated.");
     logger.info({ event: "prompt_enhancer.completed", workflowType: input.workflowType, modelType, family, model: result.model, images: images.length, chars: prompt.length }, "Prompt enhanced");
@@ -217,7 +227,7 @@ export async function enhancePrompt(input: EnhancePromptRequest) {
     jsonSchema: mode === "reference" ? referenceJsonSchema : mode === "layered" ? layeredJsonSchema : simpleJsonSchema,
     images,
   });
-  if (!result.ok) throw new PromptEnhancementError(result.reason, result.detail);
+  if (!result.ok) throw new PromptEnhancementError(result.reason, result.detail, engine);
 
   const written = result.value;
   // A model handed the format sometimes copies it back; the envelope is applied

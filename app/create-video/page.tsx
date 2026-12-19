@@ -9,7 +9,7 @@ import { listOutputs, publicAsset } from "@/lib/runtime/output-registry";
 import { getGenerationControls } from "@/lib/wan-gp/generation-controls";
 import { getVideoFallbackResolutions } from "@/lib/wan-gp/video-presets";
 import { requiresVideoStartFrame } from "@/lib/wan-gp/video-inputs";
-import { isPromptEnhancerConfigured } from "@/lib/prompt-enhancer/lm-studio";
+import { isPromptEnhancerConfigured } from "@/lib/prompt-enhancer/client";
 
 export const dynamic = "force-dynamic";
 export default async function CreateVideoPage({ searchParams }: { searchParams: Promise<{ start?: string; fromJob?: string }> }) {
@@ -31,5 +31,5 @@ export default async function CreateVideoPage({ searchParams }: { searchParams: 
   const snapshot = fromJob ? getJob(fromJob)?.requestSnapshot : undefined;
   const initialRequest = snapshot?.workflowType === "video-create" ? snapshot.request : undefined;
   const defaultModel = models.some((model) => model.key === config.DEFAULT_VIDEO_MODEL) ? config.DEFAULT_VIDEO_MODEL : models[0]?.key ?? "";
-  return <><PageHeader eyebrow="Motion Studio" title="Create a video" description="Generate from text or animate images with any locally available WanGP video model." /><VideoCreateForm models={models} assets={assets} defaultModel={defaultModel} characters={characterSummaries(preferences.characters)} promptEnhancerEnabled={isPromptEnhancerConfigured()} initialStartId={assets.some((asset) => asset.id === start) ? start : undefined} initialRequest={initialRequest} /></>;
+  return <><PageHeader eyebrow="Motion Studio" title="Create a video" description="Generate from text or animate images with any locally available WanGP video model." /><VideoCreateForm models={models} assets={assets} defaultModel={defaultModel} characters={characterSummaries(preferences.characters)} promptEnhancerEnabled={await isPromptEnhancerConfigured()} initialStartId={assets.some((asset) => asset.id === start) ? start : undefined} initialRequest={initialRequest} /></>;
 }

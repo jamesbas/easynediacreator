@@ -1,6 +1,7 @@
-import type { ZodType } from "zod";
 import { config } from "@/lib/config";
+import { getAppPreferences } from "@/lib/runtime/app-preferences";
 import { logger } from "@/lib/telemetry";
+import { describeIssues, extractJson, type CompleteJsonOptions, type CompletionResult } from "./completion";
 
 /**
  * A minimal OpenAI-compatible client for a local server (LM Studio, Ollama,
@@ -12,16 +13,6 @@ import { logger } from "@/lib/telemetry";
  * an enhancement — the form has to stay usable when the box running the model
  * is switched off.
  */
-
-export type EnhancerFailure =
-  | "not_configured"
-  | "no_model"
-  | "request_failed"
-  | "empty_response"
-  | "unparseable_json"
-  | "schema_mismatch";
-
-export type CompletionResult<T> = { ok: true; value: T; model: string } | { ok: false; reason: EnhancerFailure; detail: string };
 
 type ResponseFormat = { type: "text" } | { type: "json_object" } | { type: "json_schema"; json_schema: { name: string; strict: boolean; schema: Record<string, unknown> } };
 type ChatChoice = { message?: { content?: string | null; reasoning_content?: string | null }; finish_reason?: string | null };
@@ -40,7 +31,7 @@ const FORMAT_LADDER = ["json_schema", "json_object", "text"] as const;
 type FormatKind = (typeof FORMAT_LADDER)[number];
 const unsupportedFormats = new Set<FormatKind>();
 
-export function isPromptEnhancerConfigured() {
+export function isLmStudioConfigured() {
   return Boolean(config.LM_STUDIO_BASE_URL);
 }
 
@@ -53,35 +44,92 @@ function restOrigin() {
   }
 }
 
-let resolvedModel: { id: string; vision: boolean | undefined; at: number } | undefined;
+/** A model LM Studio can serve. `type` is `llm`, `vlm` or `embeddings`; `state` is `loaded` or `not-loaded`. */
+export type LmStudioModel = { id: string; type?: string; state?: string; publisher?: string; quantization?: string };
+
+export type PinnedModel = { id: string; source: "settings" | "environment" | "automatic" };
+
+/**
+ * The model someone chose. Settings win over `LM_STUDIO_MODEL`, which only
+ * applies until a choice is saved; an empty id means "whatever is loaded".
+ */
+export async function getPinnedModel(): Promise<PinnedModel> {
+  const { lmStudioModel } = await getAppPreferences();
+  if (lmStudioModel !== undefined) return { id: lmStudioModel, source: lmStudioModel ? "settings" : "automatic" };
+  return config.LM_STUDIO_MODEL ? { id: config.LM_STUDIO_MODEL, source: "environment" } : { id: "", source: "automatic" };
+}
+
+function toModels(data: unknown): LmStudioModel[] {
+  if (!Array.isArray(data)) return [];
+  const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+  return data.flatMap((entry) => {
+    const id = text((entry as { id?: unknown })?.id);
+    if (!id) return [];
+    const { type, state, publisher, quantization } = entry as Record<string, unknown>;
+    return [{ id, type: text(type), state: text(state), publisher: text(publisher), quantization: text(quantization) }];
+  });
+}
+
+/** LM Studio's native catalogue, which knows residency and modality; `undefined` when it does not answer. */
+async function fetchNativeCatalog(): Promise<LmStudioModel[] | undefined> {
+  const origin = restOrigin();
+  if (!origin) return undefined;
+  const response = await fetch(`${origin}/api/v0/models`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+  if (!response.ok) return undefined;
+  return toModels(((await response.json()) as { data?: unknown }).data);
+}
+
+/**
+ * Every model the server could answer with, for the Settings picker.
+ *
+ * Embedding models are left out: they cannot write a prompt. A server without
+ * LM Studio's native API (Ollama, llama.cpp) still lists ids on `/v1/models`.
+ */
+export async function listModels(): Promise<{ ok: true; models: LmStudioModel[] } | { ok: false; detail: string }> {
+  const baseUrl = config.LM_STUDIO_BASE_URL;
+  if (!baseUrl) return { ok: false, detail: "Set LM_STUDIO_BASE_URL to enable prompt enhancement." };
+  const usable = (models: LmStudioModel[]) => models.filter((model) => model.type !== "embeddings").sort((a, b) => a.id.localeCompare(b.id));
+  try {
+    const native = await fetchNativeCatalog().catch(() => undefined);
+    if (native) return { ok: true, models: usable(native) };
+    const response = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, {
+      headers: { authorization: `Bearer ${config.LM_STUDIO_API_KEY || "local"}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return { ok: false, detail: `LM Studio answered ${response.status} when asked for its models.` };
+    return { ok: true, models: usable(toModels(((await response.json()) as { data?: unknown }).data)) };
+  } catch (error) {
+    return { ok: false, detail: `Could not reach LM Studio at ${baseUrl}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+let resolvedModel: { id: string; vision: boolean | undefined; pinned: string; at: number } | undefined;
 const MODEL_CACHE_MS = 60_000;
 
 /**
  * The model to send to, and whether it can read a picture.
  *
- * A pinned id wins. Without one we ask LM Studio which model is actually
- * resident — `/v1/models` lists what exists, `/api/v0/models` says what is
- * loaded — so the feature works from a base URL alone. Never cached for long:
- * the point of the reading is that a human may change it underneath us.
+ * A pinned id (from Settings, else `LM_STUDIO_MODEL`) wins. Without one we ask
+ * LM Studio which model is actually resident — `/v1/models` lists what exists,
+ * `/api/v0/models` says what is loaded — so the feature works from a base URL
+ * alone. Never cached for long: the point of the reading is that a human may
+ * change it underneath us.
  *
  * `vision` is `undefined` rather than `false` when LM Studio does not answer,
  * because "we could not ask" and "it cannot see" call for different behaviour.
  */
 export async function resolveModel(): Promise<{ id: string; vision: boolean | undefined } | undefined> {
-  if (resolvedModel && Date.now() - resolvedModel.at < MODEL_CACHE_MS) return resolvedModel;
-  const origin = restOrigin();
-  const pinned = config.LM_STUDIO_MODEL;
-  if (!origin) return pinned ? { id: pinned, vision: undefined } : undefined;
+  const pinned = (await getPinnedModel()).id;
+  if (resolvedModel && resolvedModel.pinned === pinned && Date.now() - resolvedModel.at < MODEL_CACHE_MS) return resolvedModel;
   try {
-    const response = await fetch(`${origin}/api/v0/models`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
-    if (!response.ok) return pinned ? { id: pinned, vision: undefined } : undefined;
-    const body = (await response.json()) as { data?: { id?: unknown; state?: unknown; type?: unknown }[] };
-    const models = (body.data ?? []).filter((model): model is { id: string; state?: string; type?: string } => typeof model.id === "string");
-    const chosen = pinned ? models.find((model) => model.id === pinned) : models.find((model) => model.state === "loaded") ?? models[0];
+    const models = await fetchNativeCatalog();
+    if (!models) return pinned ? { id: pinned, vision: undefined } : undefined;
+    const chosen = pinned ? models.find((model) => model.id === pinned) : models.find((model) => model.state === "loaded") ?? models.find((model) => model.type !== "embeddings");
     const id = chosen?.id ?? pinned;
     if (!id) return undefined;
     // LM Studio types a multimodal checkpoint `vlm` and a text-only one `llm`.
-    const resolved = { id, vision: chosen?.type ? chosen.type === "vlm" : undefined, at: Date.now() };
+    const resolved = { id, vision: chosen?.type ? chosen.type === "vlm" : undefined, pinned, at: Date.now() };
     resolvedModel = resolved;
     return resolved;
   } catch {
@@ -103,38 +151,11 @@ function isImageRejection(message: string) {
   return /image|vision|multimodal|mmproj/i.test(message);
 }
 
-/**
- * Pull an object out of whatever the model actually said.
- *
- * Reasoning models inline their thinking as a `<think>` block or split it into
- * `reasoning_content`; instruction-tuned models wrap answers in code fences.
- * Neither is an error, so both are unwrapped before parsing.
- */
-export function extractJson(content: string): unknown {
-  const withoutThinking = content.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/^[\s\S]*?<\/think>/i, "");
-  const unfenced = withoutThinking.replace(/```(?:json)?\s*([\s\S]*?)```/gi, "$1").trim();
-  const start = unfenced.indexOf("{");
-  const end = unfenced.lastIndexOf("}");
-  const candidate = start >= 0 && end > start ? unfenced.slice(start, end + 1) : unfenced;
-  try {
-    return JSON.parse(candidate);
-  } catch {
-    return undefined;
-  }
-}
-
-export async function completeJson<T>(options: {
-  system: string;
-  user: string;
-  schema: ZodType<T>;
-  schemaName: string;
-  jsonSchema: Record<string, unknown>;
-  images?: { label: string; dataUrl: string }[];
-}): Promise<CompletionResult<T>> {
+export async function completeJson<T>(options: CompleteJsonOptions<T>): Promise<CompletionResult<T>> {
   const baseUrl = config.LM_STUDIO_BASE_URL;
   if (!baseUrl) return { ok: false, reason: "not_configured", detail: "Set LM_STUDIO_BASE_URL to enable prompt enhancement." };
   const resolved = await resolveModel();
-  if (!resolved) return { ok: false, reason: "no_model", detail: "No model is loaded in LM Studio. Load one, or set LM_STUDIO_MODEL." };
+  if (!resolved) return { ok: false, reason: "no_model", detail: "No model is loaded in LM Studio. Load one, or choose one in Settings." };
   const model = resolved.id;
   // A text-only checkpoint rejects an image part outright, so pictures are sent
   // only when LM Studio calls the model multimodal or will not say either way.
@@ -208,10 +229,7 @@ export async function completeJson<T>(options: {
     return { ok: false, reason: "unparseable_json", detail: choice.finish_reason === "length" ? "The response was cut short. Raise LM_STUDIO_MAX_TOKENS." : "The model did not answer with JSON." };
   }
   const validated = options.schema.safeParse(parsed);
-  if (!validated.success) {
-    const issues = validated.error.issues.slice(0, 2).map((issue) => `${issue.path.join(".") || "response"}: ${issue.message}`).join("; ");
-    return { ok: false, reason: "schema_mismatch", detail: issues };
-  }
+  if (!validated.success) return { ok: false, reason: "schema_mismatch", detail: describeIssues(validated.error.issues) };
   return { ok: true, value: validated.data, model };
 }
 
